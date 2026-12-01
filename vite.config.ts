@@ -16,10 +16,10 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'BharatConnect',
-          short_name: 'BharatCall',
-          description: 'Instant live voice, HD video, and real-time chat across all Indian States & Districts.',
-          theme_color: '#3730A3',
-          background_color: '#F8FAFC',
+          short_name: 'BharatConnect',
+          description: 'Connect India. Connect the World. Live voice, HD video, real-time chat, debates, communities, and more.',
+          theme_color: '#6C4DFF',
+          background_color: '#F5F7FC',
           display: 'standalone',
           orientation: 'portrait-primary',
           prefer_related_applications: false,
@@ -65,6 +65,9 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [

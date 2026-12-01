@@ -469,7 +469,12 @@ async function createServer() {
   app.use(express.json({ limit: '16mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, freeCallLimit: FREE_CALL_LIMIT });
+    res.json({
+      ok: true,
+      freeCallLimit: FREE_CALL_LIMIT,
+      version: '2026.12-final',
+      founder: 'Rohit Rana',
+    });
   });
 
   app.get('/api/maps/config', (_req, res) => {
@@ -1841,6 +1846,7 @@ Sitemap: ${origin}/sitemap.xml
       : '';
     app.use(express.static(distPath, { index: false }));
     app.get('/{*path}', (req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       if (cachedIndexHtml) {
         const origin = resolvePublicOrigin(req);
         const localizedHtml =
