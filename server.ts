@@ -1845,7 +1845,11 @@ Sitemap: ${origin}/sitemap.xml
       ? fs.readFileSync(distIndexPath, 'utf-8')
       : '';
     app.use(express.static(distPath, { index: false }));
-    app.get('/{*path}', (req, res) => {
+    app.use((req, res, next) => {
+      if ((req.method !== 'GET' && req.method !== 'HEAD') || req.path.startsWith('/api/')) {
+        next();
+        return;
+      }
       res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       if (cachedIndexHtml) {
         const origin = resolvePublicOrigin(req);
@@ -1856,7 +1860,11 @@ Sitemap: ${origin}/sitemap.xml
         res.type('text/html; charset=utf-8').send(localizedHtml);
         return;
       }
-      res.sendFile(distIndexPath);
+      if (fs.existsSync(distIndexPath)) {
+        res.sendFile(distIndexPath);
+        return;
+      }
+      res.status(503).send('BharatConnect build not found. Run npm run build first.');
     });
   }
 
