@@ -1,0 +1,14 @@
+# BharatConnect
+
+> Instant voice calling, HD video matching, and real-time multimedia chat across all 28 Indian States, 8 Union Territories, and Districts—with zero sign-in required.
+
+## Core Features
+- [Live Voice & HD Video Match](https://ais-pre-wwfzj5sp2s2ayjdj26voxb-619794468521.asia-east1.run.app/?tab=home): Match live by Boy/Girl preference and Indian State or District.
+- [State & District Explorer](https://ais-pre-wwfzj5sp2s2ayjdj26voxb-619794468521.asia-east1.run.app/?tab=discover): Browse online callers across Indian States, Union Territories, and Districts.
+- [Recent Calls & Reconnect](https://ais-pre-wwfzj5sp2s2ayjdj26voxb-619794468521.asia-east1.run.app/?tab=calls): Reconnect with past voice and video callers.
+- [Real-Time Chat](https://ais-pre-wwfzj5sp2s2ayjdj26voxb-619794468521.asia-east1.run.app/?tab=chat): Free instant messaging with photos, voice notes, and attachments.
+- [Usage & Plans](https://ais-pre-wwfzj5sp2s2ayjdj26voxb-619794468521.asia-east1.run.app/?tab=upgrade): Includes 10 free calls followed by optional ₹20 (7-day) or ₹50 (30-day) unlimited calling plans.
+
+## Technical Notes
+- Installable Progressive Web App (PWA) for Android Chrome, iOS Safari, and Desktop.
+- Works directly in the browser with no account sign-in barrier.

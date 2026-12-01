@@ -1,0 +1,6 @@
+{
+  "name": "BharatConnect",
+  "description": "Connect India. Connect the World. Real-time social discovery, private messaging, and HD voice & video calling across India and worldwide.",
+  "requestFramePermissions": ["camera", "microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
