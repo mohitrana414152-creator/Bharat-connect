@@ -55,9 +55,10 @@ export const CallsView: React.FC<CallsViewProps> = ({
     <div className="mx-auto max-w-5xl space-y-6">
       {/* Visual Hero Banner */}
       <motion.section
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.2 }}
+        initial={{ opacity: 0, y: 18, scale: 0.99 }}
+        whileInView={{ opacity: 1, y: 0, scale: 1 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
         className="grid grid-cols-1 lg:grid-cols-12 gap-5 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
       >
         <div className="lg:col-span-5 relative h-48 lg:h-full min-h-[200px]">
@@ -69,9 +70,9 @@ export const CallsView: React.FC<CallsViewProps> = ({
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/35 to-transparent" />
           <div className="absolute bottom-4 left-4 right-4 text-white">
-            <p className="font-display text-lg font-bold">Recent Calls & Instant Reconnect</p>
+            <p className="font-display text-lg font-bold">Recent Calls &amp; Turant Reconnect</p>
             <p className="text-xs text-slate-200">
-              No phone numbers needed · Direct 1-tap voice, HD video, or chat.
+              Bina phone number ke · Seedhe 1-tap Voice, HD Video ya Chat karein.
             </p>
           </div>
         </div>
@@ -79,10 +80,10 @@ export const CallsView: React.FC<CallsViewProps> = ({
         <div className="lg:col-span-7 p-5 sm:p-6 flex flex-col justify-between gap-4">
           <div className="space-y-2">
             <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
-              Your Call Activity & Allowance
+              Aapki Call History &amp; Calling Quota
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-400">
-              Call Boys or Girls across all 28 Indian States & Districts using live matching — zero phone numbers required.
+              Poore Bharat ke 28 States &amp; Districts mein Boys ya Girls se seedhe connect karein — koi phone number nahi chahiye.
             </p>
           </div>
 
@@ -92,7 +93,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
               <p className="font-display text-lg font-bold text-slate-900 dark:text-white tabular-nums">
                 {isPro
                   ? 'BharatConnect Pro · Unlimited Calls'
-                  : `${callsLeft} of ${FREE_CALL_LIMIT} Free Calls Left`}
+                  : `${callsLeft} of ${FREE_CALL_LIMIT} Free Calls Baki`}
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -122,7 +123,13 @@ export const CallsView: React.FC<CallsViewProps> = ({
       </motion.section>
 
       {/* Call History */}
-      <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+      <motion.section
+        initial={{ opacity: 0, y: 20 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+      >
         <div className="border-b border-slate-100 dark:border-slate-800 px-5 py-4 flex items-center justify-between">
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
             Recent Call History ({sortedCalls.length})
@@ -133,10 +140,10 @@ export const CallsView: React.FC<CallsViewProps> = ({
           <div className="p-10 text-center space-y-3">
             <Phone className="mx-auto h-8 w-8 text-slate-300 dark:text-slate-700" />
             <p className="font-display text-base font-semibold text-slate-900 dark:text-white">
-              No calls placed yet
+              Abhi tak koi call nahi hui hai
             </p>
             <p className="text-sm text-slate-500 dark:text-slate-400">
-              Choose Boy or Girl preference on the Live Call home screen to connect immediately.
+              Live Call screen par Boy ya Girl chunein aur turant connect ho jao.
             </p>
             {onGoToLiveMatch && (
               <button
@@ -145,7 +152,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
                 className="min-h-[44px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#3287FF] px-5 py-2.5 text-xs font-semibold text-white hover:opacity-95 transition-opacity"
               >
                 <Video className="h-4 w-4" />
-                <span>Start Live Call Match</span>
+                <span>Abhi Live Call Shuru Karein</span>
               </button>
             )}
           </div>
@@ -162,10 +169,15 @@ export const CallsView: React.FC<CallsViewProps> = ({
               return (
                 <motion.div
                   key={call.id}
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.18, delay: Math.min(idx * 0.03, 0.25) }}
-                  className="flex items-center justify-between gap-4 px-5 py-4"
+                  initial={{ opacity: 0, y: 12 }}
+                  whileInView={{ opacity: 1, y: 0 }}
+                  viewport={{ once: true, amount: 'some' }}
+                  transition={{
+                    duration: 0.3,
+                    delay: Math.min((idx % 8) * 0.04, 0.22),
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  className="flex items-center justify-between gap-4 px-5 py-4 hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
                 >
                   <div className="flex items-center gap-3.5 min-w-0">
                     <Avatar name={peerName} photoURL={peerPhoto} size="sm" />
@@ -228,7 +240,7 @@ export const CallsView: React.FC<CallsViewProps> = ({
             })}
           </div>
         )}
-      </section>
+      </motion.section>
     </div>
   );
 };

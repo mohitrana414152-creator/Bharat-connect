@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   createDirectCall,
+  fetchCallSession,
+  fetchIceConfig,
   FREE_CALL_LIMIT,
   hydrateCall,
   sendIceCandidateSignal,
@@ -12,6 +14,7 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [
   { urls: 'stun:stun.l.google.com:19302' },
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:stun2.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
 ];
 
 export type VideoQualityPreset = 'hd' | 'balanced' | 'saver';
@@ -31,6 +34,9 @@ export interface ActiveCallState {
   isMuted: boolean;
   isCameraOff: boolean;
   isSpeakerOn: boolean;
+  isScreenSharing: boolean;
+  isAudioOnlyMode: boolean;
+  isReconnecting: boolean;
   facingMode: 'user' | 'environment';
   videoQuality: VideoQualityPreset;
   signalQuality: 'excellent' | 'good' | 'fair';
@@ -63,15 +69,28 @@ export function useWebRTCCall(
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const dataChannelRef = useRef<RTCDataChannel | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteStreamRef = useRef<MediaStream | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>(DEFAULT_ICE_SERVERS);
+  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+
   const activeCallIdRef = useRef<string | null>(null);
+  const activeRoleRef = useRef<'caller' | 'callee' | null>(null);
   const callStartedAtMsRef = useRef<number | null>(null);
   const ringTimeoutRef = useRef<number | null>(null);
   const durationTimerRef = useRef<number | null>(null);
   const statsTimerRef = useRef<number | null>(null);
+  const syncTimerRef = useRef<number | null>(null);
+  const iceRestartTimerRef = useRef<number | null>(null);
+  const iceFailureTimeoutRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const ringIntervalRef = useRef<number | null>(null);
+
   const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
-  const answerAppliedRef = useRef(false);
+  const seenCandidateKeysRef = useRef<Set<string>>(new Set());
+  const appliedOfferSdpRef = useRef<string>('');
+  const appliedAnswerSdpRef = useRef<string>('');
+  const iceRestartAttemptsRef = useRef<number>(0);
 
   const stopRingtone = useCallback(() => {
     if (ringIntervalRef.current) {
@@ -117,8 +136,41 @@ export function useWebRTCCall(
     }
   }, [soundEnabled, stopRingtone]);
 
+  const acquireWakeLock = useCallback(async () => {
+    try {
+      const nav = navigator as Navigator & {
+        wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      };
+      if (nav.wakeLock && !wakeLockRef.current) {
+        wakeLockRef.current = await nav.wakeLock.request('screen');
+      }
+    } catch {
+      // Ignore wake lock unsupported/blocked
+    }
+  }, []);
+
+  const releaseWakeLock = useCallback(() => {
+    if (wakeLockRef.current) {
+      void wakeLockRef.current.release().catch(() => {});
+      wakeLockRef.current = null;
+    }
+  }, []);
+
+  const loadIceServers = useCallback(async (): Promise<RTCIceServer[]> => {
+    try {
+      const data = await fetchIceConfig();
+      if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+        iceServersRef.current = data.iceServers;
+      }
+    } catch {
+      // Fallback to default STUN list
+    }
+    return iceServersRef.current;
+  }, []);
+
   const cleanupMediaAndPeer = useCallback(() => {
     stopRingtone();
+    releaseWakeLock();
     if (ringTimeoutRef.current) {
       window.clearTimeout(ringTimeoutRef.current);
       ringTimeoutRef.current = null;
@@ -131,6 +183,18 @@ export function useWebRTCCall(
       window.clearInterval(statsTimerRef.current);
       statsTimerRef.current = null;
     }
+    if (syncTimerRef.current) {
+      window.clearInterval(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (iceRestartTimerRef.current) {
+      window.clearTimeout(iceRestartTimerRef.current);
+      iceRestartTimerRef.current = null;
+    }
+    if (iceFailureTimeoutRef.current) {
+      window.clearTimeout(iceFailureTimeoutRef.current);
+      iceFailureTimeoutRef.current = null;
+    }
     if (dataChannelRef.current) {
       dataChannelRef.current.onmessage = null;
       dataChannelRef.current.close();
@@ -141,22 +205,32 @@ export function useWebRTCCall(
       pcRef.current.ontrack = null;
       pcRef.current.ondatachannel = null;
       pcRef.current.onconnectionstatechange = null;
+      pcRef.current.oniceconnectionstatechange = null;
       pcRef.current.close();
       pcRef.current = null;
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((track) => track.stop());
+      screenStreamRef.current = null;
     }
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => track.stop());
       localStreamRef.current = null;
     }
+    remoteStreamRef.current = null;
     setLocalStream(null);
     setRemoteStream(null);
     setInCallEvents([]);
     activeCallIdRef.current = null;
+    activeRoleRef.current = null;
     callStartedAtMsRef.current = null;
     pendingIceRef.current = [];
-    answerAppliedRef.current = false;
+    seenCandidateKeysRef.current.clear();
+    appliedOfferSdpRef.current = '';
+    appliedAnswerSdpRef.current = '';
+    iceRestartAttemptsRef.current = 0;
     setActiveCall(null);
-  }, [stopRingtone]);
+  }, [releaseWakeLock, stopRingtone]);
 
   const attachDataChannel = useCallback((channel: RTCDataChannel) => {
     dataChannelRef.current = channel;
@@ -207,9 +281,7 @@ export function useWebRTCCall(
             const rttMs = Math.round(rttSeconds * 1000);
             const signalQuality: ActiveCallState['signalQuality'] =
               rttMs <= 120 ? 'excellent' : rttMs <= 280 ? 'good' : 'fair';
-            setActiveCall((prev) =>
-              prev ? { ...prev, rttMs, signalQuality } : null
-            );
+            setActiveCall((prev) => (prev ? { ...prev, rttMs, signalQuality } : null));
           }
         })
         .catch(() => {});
@@ -239,6 +311,222 @@ export function useWebRTCCall(
       }
     }
   }, []);
+
+  const addUniqueCandidate = useCallback((candidate?: RTCIceCandidateInit) => {
+    if (!candidate || !candidate.candidate) return;
+    const key = `${candidate.sdpMid || ''}|${candidate.sdpMLineIndex ?? ''}|${candidate.candidate}`;
+    if (seenCandidateKeysRef.current.has(key)) return;
+    seenCandidateKeysRef.current.add(key);
+
+    const pc = pcRef.current;
+    if (pc && pc.remoteDescription && pc.signalingState !== 'closed') {
+      void pc.addIceCandidate(new RTCIceCandidate(candidate)).catch(() => {});
+    } else {
+      pendingIceRef.current.push(candidate);
+    }
+  }, []);
+
+  const syncCallSessionState = useCallback(
+    async (data: CallSession) => {
+      if (activeCallIdRef.current !== data.id) return;
+
+      setActiveCall((prev) => (prev ? { ...prev, session: data } : null));
+
+      const pc = pcRef.current;
+      const role = activeRoleRef.current;
+      if (!pc || pc.signalingState === 'closed') return;
+
+      // Sync buffered peer ICE candidates in case SSE dropped any packet
+      const remoteCandidates =
+        role === 'caller' ? data.calleeCandidates : data.callerCandidates;
+      if (Array.isArray(remoteCandidates)) {
+        remoteCandidates.forEach((cand) => addUniqueCandidate(cand));
+      }
+
+      // Caller receives initial or renegotiated answer
+      if (
+        role === 'caller' &&
+        data.answer?.sdp &&
+        data.answer.sdp !== appliedAnswerSdpRef.current
+      ) {
+        appliedAnswerSdpRef.current = data.answer.sdp;
+        if (ringTimeoutRef.current) {
+          window.clearTimeout(ringTimeoutRef.current);
+          ringTimeoutRef.current = null;
+        }
+        try {
+          await pc.setRemoteDescription(
+            new RTCSessionDescription({
+              type: data.answer.type as RTCSdpType,
+              sdp: data.answer.sdp,
+            })
+          );
+          await flushPendingIce(pc);
+          startDurationCounter();
+        } catch {
+          // Ignore invalid SDP state transition
+        }
+      }
+
+      // Callee receives ICE-restart / renegotiated offer
+      if (
+        role === 'callee' &&
+        data.offer?.sdp &&
+        data.offer.sdp !== appliedOfferSdpRef.current
+      ) {
+        appliedOfferSdpRef.current = data.offer.sdp;
+        try {
+          await pc.setRemoteDescription(
+            new RTCSessionDescription({
+              type: data.offer.type as RTCSdpType,
+              sdp: data.offer.sdp,
+            })
+          );
+          await flushPendingIce(pc);
+          const answerDescription = await pc.createAnswer();
+          await pc.setLocalDescription(answerDescription);
+          await updateDirectCall(data.id, {
+            answer: {
+              type: answerDescription.type,
+              sdp: answerDescription.sdp ?? '',
+            },
+            status: 'active',
+          });
+        } catch {
+          // Ignore renegotiation conflict
+        }
+      }
+
+      if (data.status === 'rejected' || data.status === 'ended' || data.status === 'missed') {
+        if (data.status === 'rejected') {
+          setCallError(`${data.calleeName} declined the call.`);
+        }
+        cleanupMediaAndPeer();
+      }
+    },
+    [addUniqueCandidate, cleanupMediaAndPeer, flushPendingIce, startDurationCounter]
+  );
+
+  const attachPeerHealthHandlers = useCallback(
+    (pc: RTCPeerConnection, callId: string, role: 'caller' | 'callee') => {
+      pc.onconnectionstatechange = () => {
+        const st = pc.connectionState;
+        setActiveCall((prev) =>
+          prev
+            ? {
+                ...prev,
+                connectionState: st,
+                isReconnecting: st === 'disconnected' ? true : st === 'connected' ? false : prev.isReconnecting,
+              }
+            : null
+        );
+        if (st === 'connected') {
+          iceRestartAttemptsRef.current = 0;
+          if (iceRestartTimerRef.current) {
+            window.clearTimeout(iceRestartTimerRef.current);
+            iceRestartTimerRef.current = null;
+          }
+          if (iceFailureTimeoutRef.current) {
+            window.clearTimeout(iceFailureTimeoutRef.current);
+            iceFailureTimeoutRef.current = null;
+          }
+          setActiveCall((prev) => (prev ? { ...prev, isReconnecting: false } : null));
+          startDurationCounter();
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        const iceState = pc.iceConnectionState;
+        if (iceState === 'connected' || iceState === 'completed') {
+          iceRestartAttemptsRef.current = 0;
+          if (iceRestartTimerRef.current) {
+            window.clearTimeout(iceRestartTimerRef.current);
+            iceRestartTimerRef.current = null;
+          }
+          if (iceFailureTimeoutRef.current) {
+            window.clearTimeout(iceFailureTimeoutRef.current);
+            iceFailureTimeoutRef.current = null;
+          }
+          setActiveCall((prev) => (prev ? { ...prev, isReconnecting: false } : null));
+          startDurationCounter();
+          return;
+        }
+
+        if (iceState === 'disconnected' || iceState === 'failed') {
+          setActiveCall((prev) => (prev ? { ...prev, isReconnecting: true } : null));
+
+          if (role === 'caller' && !iceRestartTimerRef.current && iceRestartAttemptsRef.current < 3) {
+            iceRestartTimerRef.current = window.setTimeout(async () => {
+              iceRestartTimerRef.current = null;
+              if (
+                activeCallIdRef.current !== callId ||
+                pc.signalingState === 'closed' ||
+                pc.iceConnectionState === 'connected' ||
+                pc.iceConnectionState === 'completed'
+              ) {
+                return;
+              }
+              iceRestartAttemptsRef.current += 1;
+              try {
+                const restartOffer = await pc.createOffer({ iceRestart: true });
+                await pc.setLocalDescription(restartOffer);
+                await updateDirectCall(callId, {
+                  offer: {
+                    type: restartOffer.type,
+                    sdp: restartOffer.sdp ?? '',
+                  },
+                });
+              } catch {
+                // Ignore ICE restart race
+              }
+            }, 2200);
+          }
+
+          if (iceState === 'failed' && !iceFailureTimeoutRef.current) {
+            iceFailureTimeoutRef.current = window.setTimeout(() => {
+              iceFailureTimeoutRef.current = null;
+              if (
+                activeCallIdRef.current === callId &&
+                pc.iceConnectionState === 'failed'
+              ) {
+                setCallError('Network dropped. Reconnect or try Voice mode for weaker signal.');
+              }
+            }, 18000);
+          }
+        }
+      };
+    },
+    [startDurationCounter]
+  );
+
+  const startCallSyncPolling = useCallback(
+    (callId: string) => {
+      if (syncTimerRef.current) {
+        window.clearInterval(syncTimerRef.current);
+      }
+      syncTimerRef.current = window.setInterval(() => {
+        if (activeCallIdRef.current !== callId) {
+          if (syncTimerRef.current) {
+            window.clearInterval(syncTimerRef.current);
+            syncTimerRef.current = null;
+          }
+          return;
+        }
+        const pc = pcRef.current;
+        const alreadyStable =
+          pc &&
+          pc.connectionState === 'connected' &&
+          (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') &&
+          Boolean(appliedAnswerSdpRef.current || activeRoleRef.current === 'callee');
+        if (alreadyStable) return;
+
+        void fetchCallSession(callId)
+          .then((session) => syncCallSessionState(session))
+          .catch(() => {});
+      }, 2200);
+    },
+    [syncCallSessionState]
+  );
 
   const handleIncomingCallSignal = useCallback(
     (rawCall: Record<string, unknown>) => {
@@ -273,49 +561,17 @@ export function useWebRTCCall(
         return prev;
       });
 
-      if (activeCallIdRef.current !== data.id) return;
-
-      setActiveCall((prev) => (prev ? { ...prev, session: data } : null));
-
-      const pc = pcRef.current;
-      if (data.answer && !answerAppliedRef.current && pc && pc.signalingState !== 'closed') {
-        answerAppliedRef.current = true;
-        if (ringTimeoutRef.current) {
-          window.clearTimeout(ringTimeoutRef.current);
-          ringTimeoutRef.current = null;
-        }
-        void pc
-          .setRemoteDescription(
-            new RTCSessionDescription({
-              type: data.answer.type as RTCSdpType,
-              sdp: data.answer.sdp,
-            })
-          )
-          .then(() => flushPendingIce(pc));
-        startDurationCounter();
-      }
-
-      if (data.status === 'rejected' || data.status === 'ended' || data.status === 'missed') {
-        if (data.status === 'rejected') {
-          setCallError(`${data.calleeName} declined the call.`);
-        }
-        cleanupMediaAndPeer();
-      }
+      void syncCallSessionState(data);
     },
-    [callbacks, cleanupMediaAndPeer, flushPendingIce, startDurationCounter, stopRingtone]
+    [callbacks, stopRingtone, syncCallSessionState]
   );
 
   const handleIceCandidateSignal = useCallback(
     (payload: { callId: string; senderId: string; candidate: RTCIceCandidateInit }) => {
       if (activeCallIdRef.current !== payload.callId || !payload.candidate) return;
-      const pc = pcRef.current;
-      if (pc && pc.remoteDescription && pc.signalingState !== 'closed') {
-        void pc.addIceCandidate(new RTCIceCandidate(payload.candidate)).catch(() => {});
-      } else {
-        pendingIceRef.current.push(payload.candidate);
-      }
+      addUniqueCandidate(payload.candidate);
     },
-    []
+    [addUniqueCandidate]
   );
 
   const endActiveCall = useCallback(async () => {
@@ -350,7 +606,12 @@ export function useWebRTCCall(
       try {
         return await navigator.mediaDevices.getUserMedia({
           audio: hdAudioConstraints,
-          video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+          video: {
+            facingMode: 'user',
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30 },
+          },
         });
       } catch {
         try {
@@ -373,6 +634,34 @@ export function useWebRTCCall(
     }
   }, []);
 
+  const attachRemoteTrackHandler = useCallback((pc: RTCPeerConnection, remote: MediaStream) => {
+    remoteStreamRef.current = remote;
+    pc.ontrack = (event) => {
+      const pushTracks = (tracks: MediaStreamTrack[]) => {
+        let added = false;
+        tracks.forEach((track) => {
+          if (!remote.getTracks().some((t) => t.id === track.id)) {
+            remote.addTrack(track);
+            added = true;
+          }
+          track.onunmute = () => {
+            setRemoteStream(new MediaStream(remote.getTracks()));
+          };
+        });
+        if (added || tracks.length > 0) {
+          // Crucial: emit a new MediaStream reference so React effects re-bind srcObject reliably
+          setRemoteStream(new MediaStream(remote.getTracks()));
+        }
+      };
+
+      if (event.streams && event.streams[0]) {
+        pushTracks(event.streams[0].getTracks());
+      } else if (event.track) {
+        pushTracks([event.track]);
+      }
+    };
+  }, []);
+
   const startCall = useCallback(
     async (targetUser: UserProfile, callType: CallType) => {
       if (!currentUser) return;
@@ -390,12 +679,16 @@ export function useWebRTCCall(
       }
 
       try {
-        const stream = await acquireMedia(callType);
+        const [stream, iceServers] = await Promise.all([
+          acquireMedia(callType),
+          loadIceServers(),
+        ]);
 
         localStreamRef.current = stream;
         setLocalStream(stream);
+        void acquireWakeLock();
 
-        const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+        const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 6 });
         pcRef.current = pc;
 
         const channel = pc.createDataChannel('bharat_live');
@@ -403,6 +696,7 @@ export function useWebRTCCall(
 
         const remote = new MediaStream();
         setRemoteStream(remote);
+        attachRemoteTrackHandler(pc, remote);
 
         stream.getTracks().forEach((track) => pc.addTrack(track, stream));
         if (stream.getTracks().length === 0) {
@@ -411,12 +705,6 @@ export function useWebRTCCall(
             pc.addTransceiver('video', { direction: 'recvonly' });
           }
         }
-
-        pc.ontrack = (event) => {
-          event.streams[0]?.getTracks().forEach((track) => {
-            remote.addTrack(track);
-          });
-        };
 
         const { call, user: updatedUser } = await createDirectCall({
           callerId: currentUser.uid,
@@ -428,7 +716,9 @@ export function useWebRTCCall(
 
         const callId = call.id;
         activeCallIdRef.current = callId;
-        answerAppliedRef.current = false;
+        activeRoleRef.current = 'caller';
+        appliedAnswerSdpRef.current = '';
+        appliedOfferSdpRef.current = '';
 
         setActiveCall({
           session: call,
@@ -437,6 +727,9 @@ export function useWebRTCCall(
           isMuted: false,
           isCameraOff: false,
           isSpeakerOn: true,
+          isScreenSharing: false,
+          isAudioOnlyMode: callType === 'audio',
+          isReconnecting: false,
           facingMode: 'user',
           videoQuality: 'hd',
           signalQuality: 'excellent',
@@ -445,15 +738,7 @@ export function useWebRTCCall(
         });
 
         startStatsPolling(pc);
-
-        pc.onconnectionstatechange = () => {
-          setActiveCall((prev) =>
-            prev ? { ...prev, connectionState: pc.connectionState } : null
-          );
-          if (pc.connectionState === 'connected') {
-            startDurationCounter();
-          }
-        };
+        attachPeerHealthHandlers(pc, callId, 'caller');
 
         pc.onicecandidate = (event) => {
           if (event.candidate) {
@@ -463,6 +748,7 @@ export function useWebRTCCall(
 
         const offerDescription = await pc.createOffer();
         await pc.setLocalDescription(offerDescription);
+        appliedOfferSdpRef.current = offerDescription.sdp ?? '';
 
         await updateDirectCall(callId, {
           offer: {
@@ -470,6 +756,8 @@ export function useWebRTCCall(
             sdp: offerDescription.sdp ?? '',
           },
         });
+
+        startCallSyncPolling(callId);
 
         ringTimeoutRef.current = window.setTimeout(async () => {
           if (activeCallIdRef.current === callId && !callStartedAtMsRef.current) {
@@ -502,11 +790,15 @@ export function useWebRTCCall(
     },
     [
       acquireMedia,
+      acquireWakeLock,
       attachDataChannel,
+      attachPeerHealthHandlers,
+      attachRemoteTrackHandler,
       callbacks,
       cleanupMediaAndPeer,
       currentUser,
-      startDurationCounter,
+      loadIceServers,
+      startCallSyncPolling,
       startStatsPolling,
     ]
   );
@@ -518,16 +810,21 @@ export function useWebRTCCall(
 
     const callId = incomingCall.id;
     activeCallIdRef.current = callId;
+    activeRoleRef.current = 'callee';
     const targetCall = incomingCall;
     setIncomingCall(null);
 
     try {
-      const stream = await acquireMedia(targetCall.callType);
+      const [stream, iceServers] = await Promise.all([
+        acquireMedia(targetCall.callType),
+        loadIceServers(),
+      ]);
 
       localStreamRef.current = stream;
       setLocalStream(stream);
+      void acquireWakeLock();
 
-      const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+      const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 6 });
       pcRef.current = pc;
 
       pc.ondatachannel = (event) => {
@@ -536,6 +833,7 @@ export function useWebRTCCall(
 
       const remote = new MediaStream();
       setRemoteStream(remote);
+      attachRemoteTrackHandler(pc, remote);
 
       stream.getTracks().forEach((track) => pc.addTrack(track, stream));
       if (stream.getTracks().length === 0) {
@@ -545,12 +843,6 @@ export function useWebRTCCall(
         }
       }
 
-      pc.ontrack = (event) => {
-        event.streams[0]?.getTracks().forEach((track) => {
-          remote.addTrack(track);
-        });
-      };
-
       setActiveCall({
         session: { ...targetCall, status: 'active' },
         role: 'callee',
@@ -558,6 +850,9 @@ export function useWebRTCCall(
         isMuted: false,
         isCameraOff: false,
         isSpeakerOn: true,
+        isScreenSharing: false,
+        isAudioOnlyMode: targetCall.callType === 'audio',
+        isReconnecting: false,
         facingMode: 'user',
         videoQuality: 'hd',
         signalQuality: 'excellent',
@@ -566,15 +861,7 @@ export function useWebRTCCall(
       });
 
       startStatsPolling(pc);
-
-      pc.onconnectionstatechange = () => {
-        setActiveCall((prev) =>
-          prev ? { ...prev, connectionState: pc.connectionState } : null
-        );
-        if (pc.connectionState === 'connected') {
-          startDurationCounter();
-        }
-      };
+      attachPeerHealthHandlers(pc, callId, 'callee');
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
@@ -582,20 +869,29 @@ export function useWebRTCCall(
         }
       };
 
-      if (!targetCall.offer) {
+      // Fetch latest call payload in case offer/candidates updated after ring arrived
+      const latestCall = await fetchCallSession(callId).catch(() => targetCall);
+      const effectiveOffer = latestCall.offer || targetCall.offer;
+      if (!effectiveOffer) {
         throw new Error('Call offer is no longer available.');
       }
 
+      appliedOfferSdpRef.current = effectiveOffer.sdp;
       await pc.setRemoteDescription(
         new RTCSessionDescription({
-          type: targetCall.offer.type as RTCSdpType,
-          sdp: targetCall.offer.sdp,
+          type: effectiveOffer.type as RTCSdpType,
+          sdp: effectiveOffer.sdp,
         })
       );
+
+      if (Array.isArray(latestCall.callerCandidates)) {
+        latestCall.callerCandidates.forEach((cand) => addUniqueCandidate(cand));
+      }
       await flushPendingIce(pc);
 
       const answerDescription = await pc.createAnswer();
       await pc.setLocalDescription(answerDescription);
+      appliedAnswerSdpRef.current = answerDescription.sdp ?? '';
 
       await updateDirectCall(callId, {
         answer: {
@@ -605,6 +901,7 @@ export function useWebRTCCall(
         status: 'active',
       });
 
+      startCallSyncPolling(callId);
       startDurationCounter();
       callbacks?.onCallHistoryRefresh?.();
     } catch (err) {
@@ -614,12 +911,18 @@ export function useWebRTCCall(
     }
   }, [
     acquireMedia,
+    acquireWakeLock,
+    addUniqueCandidate,
     attachDataChannel,
+    attachPeerHealthHandlers,
+    attachRemoteTrackHandler,
     callbacks,
     cleanupMediaAndPeer,
     currentUser,
     flushPendingIce,
     incomingCall,
+    loadIceServers,
+    startCallSyncPolling,
     startDurationCounter,
     startStatsPolling,
     stopRingtone,
@@ -673,6 +976,78 @@ export function useWebRTCCall(
       // Ignore if browser disallows live bitrate tuning
     }
   }, []);
+
+  const toggleAudioOnlyMode = useCallback(async () => {
+    if (!activeCall) return;
+    const nextAudioOnly = !activeCall.isAudioOnlyMode;
+    if (localStreamRef.current) {
+      localStreamRef.current.getVideoTracks().forEach((t) => {
+        t.enabled = !nextAudioOnly && !activeCall.isCameraOff;
+      });
+    }
+    if (nextAudioOnly) {
+      await setVideoQuality('saver');
+    } else {
+      await setVideoQuality('balanced');
+    }
+    setActiveCall((prev) => (prev ? { ...prev, isAudioOnlyMode: nextAudioOnly } : null));
+  }, [activeCall, setVideoQuality]);
+
+  const toggleScreenShare = useCallback(async () => {
+    if (!pcRef.current || !activeCall || activeCall.session.callType !== 'video') return;
+    const pc = pcRef.current;
+    const videoSender = pc.getSenders().find((s) => s.track && s.track.kind === 'video');
+
+    if (activeCall.isScreenSharing) {
+      if (screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+      }
+      const cameraTrack = localStreamRef.current?.getVideoTracks()[0];
+      if (videoSender && cameraTrack) {
+        await videoSender.replaceTrack(cameraTrack).catch(() => {});
+      }
+      if (localStreamRef.current) {
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      }
+      setActiveCall((prev) => (prev ? { ...prev, isScreenSharing: false } : null));
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setCallError('Screen sharing is not supported in this browser.');
+      return;
+    }
+
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) return;
+
+      screenStreamRef.current = displayStream;
+      if (videoSender) {
+        await videoSender.replaceTrack(screenTrack);
+      }
+
+      const audioTracks = localStreamRef.current?.getAudioTracks() ?? [];
+      setLocalStream(new MediaStream([...audioTracks, screenTrack]));
+      setActiveCall((prev) => (prev ? { ...prev, isScreenSharing: true } : null));
+
+      screenTrack.onended = () => {
+        screenStreamRef.current = null;
+        const camTrack = localStreamRef.current?.getVideoTracks()[0];
+        if (videoSender && camTrack) {
+          void videoSender.replaceTrack(camTrack).catch(() => {});
+        }
+        if (localStreamRef.current) {
+          setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+        }
+        setActiveCall((prev) => (prev ? { ...prev, isScreenSharing: false } : null));
+      };
+    } catch {
+      // Cancelled screen share picker
+    }
+  }, [activeCall]);
 
   const switchCamera = useCallback(async () => {
     if (!localStreamRef.current || !pcRef.current || !activeCall) return;
@@ -751,6 +1126,8 @@ export function useWebRTCCall(
     toggleMute,
     toggleCamera,
     toggleSpeaker,
+    toggleScreenShare,
+    toggleAudioOnlyMode,
     switchCamera,
     setVideoQuality,
     sendInCallReaction,

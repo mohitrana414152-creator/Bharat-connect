@@ -4,7 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import crypto from 'crypto';
 import QRCode from 'qrcode';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,6 +57,12 @@ interface ServerUser {
   lastSeenMs: number;
   isVerified: boolean;
   accountStatus: 'active' | 'suspended';
+  referralCount?: number;
+  referredByUid?: string;
+  moodStatus?: string;
+  voiceIntroUrl?: string;
+  dailyStreak?: number;
+  lastStreakDate?: string;
 }
 
 interface ServerMessage {
@@ -103,6 +109,8 @@ interface ServerCall {
   status: 'ringing' | 'active' | 'ended' | 'rejected' | 'missed';
   offer?: { type: string; sdp: string };
   answer?: { type: string; sdp: string };
+  callerCandidates?: unknown[];
+  calleeCandidates?: unknown[];
   durationSeconds?: number;
   createdAtMs: number;
   updatedAtMs: number;
@@ -133,6 +141,203 @@ const matchQueue = new Map<
     joinedAtMs: number;
   }
 >();
+
+interface ServerNotification {
+  id: string;
+  targetUid: string;
+  actorUid: string;
+  actorName: string;
+  actorGender: 'male' | 'female';
+  actorState: string;
+  actorDistrict: string;
+  actorCity: string;
+  actorPhoto?: string;
+  type: 'visitor_entered' | 'welcome_connect' | 'incoming_call' | 'message';
+  title: string;
+  body: string;
+  read: boolean;
+  createdAtMs: number;
+}
+
+const VISITOR_STATS_FILE = path.join('/tmp', 'bharatconnect_visitor_stats.json');
+const visitorStats = {
+  totalVisits: 0,
+  uniqueVisitorIds: new Set<string>(),
+  boysVisits: 0,
+  girlsVisits: 0,
+};
+const recordedEntrySessions = new Map<string, number>();
+const liveNotifications: ServerNotification[] = [];
+
+interface ServerLobbyMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderGender: 'male' | 'female' | 'other';
+  state: string;
+  district: string;
+  text: string;
+  replyTo?: {
+    id: string;
+    senderName: string;
+    text: string;
+  };
+  createdAtMs: number;
+}
+const lobbyMessages: ServerLobbyMessage[] = [];
+
+try {
+  if (fs.existsSync(VISITOR_STATS_FILE)) {
+    const raw = JSON.parse(fs.readFileSync(VISITOR_STATS_FILE, 'utf-8')) as {
+      totalVisits?: number;
+      uniqueVisitorIds?: string[];
+      boysVisits?: number;
+      girlsVisits?: number;
+    };
+    if (typeof raw.totalVisits === 'number' && raw.totalVisits >= 0) {
+      visitorStats.totalVisits = raw.totalVisits;
+    }
+    if (Array.isArray(raw.uniqueVisitorIds)) {
+      raw.uniqueVisitorIds.forEach((id) => {
+        if (typeof id === 'string' && id) visitorStats.uniqueVisitorIds.add(id);
+      });
+    }
+    if (typeof raw.boysVisits === 'number' && raw.boysVisits >= 0) {
+      visitorStats.boysVisits = raw.boysVisits;
+    }
+    if (typeof raw.girlsVisits === 'number' && raw.girlsVisits >= 0) {
+      visitorStats.girlsVisits = raw.girlsVisits;
+    }
+  }
+} catch {
+  // Ignore stats hydration error
+}
+
+function persistVisitorStats(): void {
+  try {
+    fs.writeFileSync(
+      VISITOR_STATS_FILE,
+      JSON.stringify({
+        totalVisits: visitorStats.totalVisits,
+        uniqueVisitorIds: Array.from(visitorStats.uniqueVisitorIds).slice(-5000),
+        boysVisits: visitorStats.boysVisits,
+        girlsVisits: visitorStats.girlsVisits,
+      })
+    );
+  } catch {
+    // Ignore read-only filesystem error
+  }
+}
+
+function getVisitorStatsSnapshot() {
+  const activeUsersList = Array.from(users.values()).filter((u) => u.isOnline);
+  const activeVisitors = Math.max(sseClients.size, activeUsersList.length);
+  return {
+    totalVisits: visitorStats.totalVisits,
+    uniqueVisitors: visitorStats.uniqueVisitorIds.size,
+    activeVisitors,
+    boysVisits: visitorStats.boysVisits,
+    girlsVisits: visitorStats.girlsVisits,
+    onlineBoys: activeUsersList.filter((u) => u.gender === 'male').length,
+    onlineGirls: activeUsersList.filter((u) => u.gender === 'female').length,
+  };
+}
+
+function getRecentNotificationsForUser(uid: string): ServerNotification[] {
+  return liveNotifications
+    .filter((n) => n.targetUid === 'all' || n.targetUid === uid)
+    .slice(0, 40);
+}
+
+interface StateActivityBucket {
+  state: string;
+  districts: Map<string, number>;
+  visits: number;
+  calls: number;
+}
+
+const stateActivity = new Map<string, StateActivityBucket>();
+
+function recordStateActivity(stateRaw: string, districtRaw: string, kind: 'visit' | 'call'): void {
+  const state = sanitize(stateRaw, 80);
+  if (!state) return;
+  const district = sanitize(districtRaw, 80) || state;
+  let bucket = stateActivity.get(state);
+  if (!bucket) {
+    bucket = { state, districts: new Map(), visits: 0, calls: 0 };
+    stateActivity.set(state, bucket);
+  }
+  if (kind === 'visit') bucket.visits += 1;
+  if (kind === 'call') bucket.calls += 1;
+  bucket.districts.set(district, (bucket.districts.get(district) ?? 0) + 1);
+}
+
+function getStateLeaderboardSnapshot() {
+  const onlineByState = new Map<string, { count: number; districts: Map<string, number> }>();
+  for (const u of users.values()) {
+    if (!u.state) continue;
+    let entry = onlineByState.get(u.state);
+    if (!entry) {
+      entry = { count: 0, districts: new Map() };
+      onlineByState.set(u.state, entry);
+    }
+    if (u.isOnline) entry.count += 1;
+    if (u.district) {
+      entry.districts.set(u.district, (entry.districts.get(u.district) ?? 0) + 1);
+    }
+  }
+
+  const allStates = new Set<string>([...stateActivity.keys(), ...onlineByState.keys()]);
+  const rows = Array.from(allStates).map((state) => {
+    const bucket = stateActivity.get(state);
+    const online = onlineByState.get(state);
+    const onlineCount = online?.count ?? 0;
+    const visitsCount = bucket?.visits ?? 0;
+    const callsCount = bucket?.calls ?? 0;
+
+    const mergedDistricts = new Map<string, number>();
+    bucket?.districts.forEach((v, k) => mergedDistricts.set(k, (mergedDistricts.get(k) ?? 0) + v));
+    online?.districts.forEach((v, k) => mergedDistricts.set(k, (mergedDistricts.get(k) ?? 0) + v));
+
+    let topDistrict = state;
+    let maxDistrictHits = -1;
+    for (const [d, hits] of mergedDistricts.entries()) {
+      if (hits > maxDistrictHits) {
+        maxDistrictHits = hits;
+        topDistrict = d;
+      }
+    }
+
+    return {
+      state,
+      topDistrict,
+      onlineCount,
+      visitsCount,
+      callsCount,
+      score: onlineCount * 3 + callsCount * 2 + visitsCount,
+    };
+  });
+
+  return rows
+    .filter((r) => r.score > 0 || r.onlineCount > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 12);
+}
+
+function computeNextStreak(existing?: ServerUser): { dailyStreak: number; lastStreakDate: string } {
+  const todayStr = new Date().toISOString().slice(0, 10);
+  if (!existing?.lastStreakDate) {
+    return { dailyStreak: existing?.dailyStreak || 1, lastStreakDate: todayStr };
+  }
+  if (existing.lastStreakDate === todayStr) {
+    return { dailyStreak: existing.dailyStreak || 1, lastStreakDate: todayStr };
+  }
+  const prevMs = Date.parse(`${existing.lastStreakDate}T00:00:00Z`);
+  const todayMs = Date.parse(`${todayStr}T00:00:00Z`);
+  const diffDays = Math.round((todayMs - prevMs) / 86_400_000);
+  const nextStreak = diffDays === 1 ? (existing.dailyStreak || 1) + 1 : 1;
+  return { dailyStreak: nextStreak, lastStreakDate: todayStr };
+}
 
 const socialPosts: {
   id: string;
@@ -468,11 +673,17 @@ async function createServer() {
   app.set('trust proxy', 1);
   app.use(express.json({ limit: '16mb' }));
 
+  app.use('/api', (_req, res, next) => {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+    next();
+  });
+
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
       freeCallLimit: FREE_CALL_LIMIT,
-      version: '2026.12-final',
+      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      version: '2026.12-scroll-ai',
       founder: 'Rohit Rana',
     });
   });
@@ -507,26 +718,92 @@ async function createServer() {
   app.get('/sitemap.xml', (req, res) => {
     const origin = resolvePublicOrigin(req);
     const today = new Date().toISOString().slice(0, 10);
+    const urls = [
+      { loc: `${origin}/`, changefreq: 'daily', priority: '1.0' },
+      { loc: `${origin}/?tab=discover`, changefreq: 'daily', priority: '0.9' },
+      { loc: `${origin}/?tab=hub`, changefreq: 'daily', priority: '0.9' },
+      { loc: `${origin}/?tab=calls`, changefreq: 'weekly', priority: '0.8' },
+      { loc: `${origin}/?tab=chat`, changefreq: 'weekly', priority: '0.8' },
+      { loc: `${origin}/?tab=assistant`, changefreq: 'weekly', priority: '0.7' },
+      { loc: `${origin}/?tab=upgrade`, changefreq: 'weekly', priority: '0.7' },
+    ];
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.type('application/xml').send(`<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url>
-    <loc>${origin}/</loc>
+${urls
+  .map(
+    (u) => `  <url>
+    <loc>${u.loc}</loc>
     <lastmod>${today}</lastmod>
-    <changefreq>daily</changefreq>
-    <priority>1.0</priority>
-  </url>
+    <changefreq>${u.changefreq}</changefreq>
+    <priority>${u.priority}</priority>
+  </url>`
+  )
+  .join('\n')}
 </urlset>
 `);
   });
 
   app.get('/robots.txt', (req, res) => {
     const origin = resolvePublicOrigin(req);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
     res.type('text/plain').send(`User-agent: *
 Allow: /
 Disallow: /api/
 
 Sitemap: ${origin}/sitemap.xml
 `);
+  });
+
+  app.get('/opensearch.xml', (req, res) => {
+    const origin = resolvePublicOrigin(req);
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.type('application/opensearchdescription+xml').send(`<?xml version="1.0" encoding="UTF-8"?>
+<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+  <ShortName>BHARATCONNECT</ShortName>
+  <Description>Connect India. Connect the World. Discover nearby people, chat live, and make HD voice &amp; video calls across India.</Description>
+  <InputEncoding>UTF-8</InputEncoding>
+  <Image width="192" height="192" type="image/png">${origin}/pwa-192x192.png</Image>
+  <Url type="text/html" method="get" template="${origin}/?tab=discover&amp;q={searchTerms}" />
+</OpenSearchDescription>
+`);
+  });
+
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const packageName = process.env.ANDROID_PACKAGE_NAME?.trim() || 'in.bharatconnect.app';
+    const rawFingerprints = process.env.ANDROID_SHA256_FINGERPRINT?.trim() || '';
+    const fingerprints = rawFingerprints
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.json([
+      {
+        relation: ['delegate_permission/common.handle_all_urls'],
+        target: {
+          namespace: 'android_app',
+          package_name: packageName,
+          sha256_cert_fingerprints:
+            fingerprints.length > 0
+              ? fingerprints
+              : ['REPLACE_WITH_PLAY_CONSOLE_APP_SIGNING_SHA256_FINGERPRINT'],
+        },
+      },
+    ]);
+  });
+
+  app.get('/api/android/status', (req, res) => {
+    const origin = resolvePublicOrigin(req);
+    const packageName = process.env.ANDROID_PACKAGE_NAME?.trim() || 'in.bharatconnect.app';
+    const sha256Configured = Boolean(process.env.ANDROID_SHA256_FINGERPRINT?.trim());
+    res.json({
+      origin,
+      isHttps: origin.startsWith('https://'),
+      packageName,
+      sha256Configured,
+      manifestUrl: `${origin}/manifest.webmanifest`,
+      assetLinksUrl: `${origin}/.well-known/assetlinks.json`,
+    });
   });
 
   app.get('/llms.txt', (req, res) => {
@@ -577,6 +854,20 @@ Sitemap: ${origin}/sitemap.xml
       emitBroadcast('users_updated', { users: getPublicUsersList() });
     }
 
+    // Send live visitor stats, notifications & public lobby messages to newly connected client
+    res.write(`event: visitor_stats\ndata: ${JSON.stringify({ stats: getVisitorStatsSnapshot() })}\n\n`);
+    res.write(
+      `event: leaderboard_updated\ndata: ${JSON.stringify({ leaderboard: getStateLeaderboardSnapshot() })}\n\n`
+    );
+    res.write(
+      `event: notifications_sync\ndata: ${JSON.stringify({ notifications: getRecentNotificationsForUser(uid) })}\n\n`
+    );
+    res.write(
+      `event: lobby_sync\ndata: ${JSON.stringify({ messages: lobbyMessages.slice(-60) })}\n\n`
+    );
+    emitBroadcast('visitor_stats', { stats: getVisitorStatsSnapshot() });
+    emitBroadcast('leaderboard_updated', { leaderboard: getStateLeaderboardSnapshot() });
+
     const heartbeat = setInterval(() => {
       try {
         res.write(': ping\n\n');
@@ -597,7 +888,171 @@ Sitemap: ${origin}/sitemap.xml
           u.lastSeenMs = Date.now();
           emitBroadcast('users_updated', { users: getPublicUsersList() });
         }
+        emitBroadcast('visitor_stats', { stats: getVisitorStatsSnapshot() });
       }
+    });
+  });
+
+  // Live Visitor Count & Notifications Endpoints
+  app.get('/api/visitors/stats', (req, res) => {
+    const uid = sanitize(req.query.uid, 128);
+    res.json({
+      stats: getVisitorStatsSnapshot(),
+      notifications: uid ? getRecentNotificationsForUser(uid) : liveNotifications.slice(0, 25),
+    });
+  });
+
+  app.get('/api/leaderboard', (_req, res) => {
+    res.json({ leaderboard: getStateLeaderboardSnapshot() });
+  });
+
+  app.post('/api/visitors/enter', (req, res) => {
+    const body = req.body ?? {};
+    const uid = sanitize(body.uid, 128);
+    const gender = body.gender === 'female' ? 'female' : body.gender === 'male' ? 'male' : null;
+    if (!uid || !gender) {
+      res.status(400).json({ error: 'Please confirm whether you are Boy (Ladka) or Girl (Ladki).' });
+      return;
+    }
+
+    const existing = users.get(uid);
+    let connectNumber = existing?.connectNumber || generateUniqueConnectNumber();
+    if (!existing) {
+      numberToUid.set(connectNumber, uid);
+    }
+
+    const fullName =
+      sanitize(body.fullName, 80) || existing?.fullName || `Member ${connectNumber.slice(-4)}`;
+    const state = sanitize(body.state, 80) || existing?.state || 'Maharashtra';
+    const district = sanitize(body.district, 80) || existing?.district || state;
+    const city = sanitize(body.city, 80) || existing?.city || district;
+    const username = existing?.username || `bc_${connectNumber.slice(-6)}`;
+
+    const streakInfo = computeNextStreak(existing);
+
+    const updatedUser: ServerUser = {
+      uid,
+      connectNumber,
+      callsUsed: existing?.callsUsed ?? 0,
+      planTier: existing?.planTier ?? 'free',
+      planExpiresAt: existing?.planExpiresAt,
+      fullName,
+      username,
+      usernameLower: username.toLowerCase(),
+      photoURL: existing?.photoURL || '',
+      ageVerified18Plus: existing?.ageVerified18Plus ?? true,
+      gender,
+      country: existing?.country || 'India',
+      state,
+      district,
+      city,
+      language: existing?.language || 'Hindi',
+      bio:
+        existing?.bio ||
+        'Available for instant voice, video, and chat on BharatConnect.',
+      age: existing?.age ?? 24,
+      interests: existing?.interests ?? ['Music', 'Cricket', 'Travel'],
+      education: existing?.education || 'Graduate',
+      profession: existing?.profession || 'Member',
+      lookingForMarriage: existing?.lookingForMarriage ?? false,
+      hideLocationDiscovery: existing?.hideLocationDiscovery ?? false,
+      isOnline: true,
+      lastSeenMs: Date.now(),
+      isVerified: existing?.isVerified ?? false,
+      accountStatus: 'active',
+      referralCount: existing?.referralCount ?? 0,
+      referredByUid: sanitize(body.referredByUid, 128) || existing?.referredByUid,
+      moodStatus: existing?.moodStatus || 'Free to Talk',
+      voiceIntroUrl: existing?.voiceIntroUrl,
+      dailyStreak: streakInfo.dailyStreak,
+      lastStreakDate: streakInfo.lastStreakDate,
+    };
+
+    users.set(uid, updatedUser);
+    numberToUid.set(connectNumber, uid);
+
+    const entrySessionId = sanitize(body.entrySessionId, 128) || `${uid}_${Math.floor(Date.now() / 60000)}`;
+    const alreadyCounted = recordedEntrySessions.has(entrySessionId);
+    if (!alreadyCounted) {
+      recordedEntrySessions.set(entrySessionId, Date.now());
+      if (recordedEntrySessions.size > 4000) {
+        const oldestKey = recordedEntrySessions.keys().next().value;
+        if (oldestKey) recordedEntrySessions.delete(oldestKey);
+      }
+      visitorStats.totalVisits += 1;
+      visitorStats.uniqueVisitorIds.add(uid);
+      if (gender === 'female') {
+        visitorStats.girlsVisits += 1;
+      } else {
+        visitorStats.boysVisits += 1;
+      }
+      recordStateActivity(state, district, 'visit');
+      const refUid = sanitize(body.referredByUid, 128);
+      if (refUid && refUid !== uid) {
+        const inviter = users.get(refUid);
+        if (inviter) {
+          inviter.referralCount = (inviter.referralCount ?? 0) + 1;
+          users.set(refUid, inviter);
+          emitToUser(refUid, 'plan_updated', { user: inviter });
+        }
+      }
+      persistVisitorStats();
+    }
+
+    const stats = getVisitorStatsSnapshot();
+    const genderTag = gender === 'female' ? 'Girl (Ladki)' : 'Boy (Ladka)';
+
+    const welcomeNotification: ServerNotification = {
+      id: `notif_welcome_${Date.now()}_${crypto.randomInt(100, 999)}`,
+      targetUid: uid,
+      actorUid: uid,
+      actorName: fullName,
+      actorGender: gender,
+      actorState: state,
+      actorDistrict: district,
+      actorCity: city,
+      actorPhoto: updatedUser.photoURL,
+      type: 'welcome_connect',
+      title: 'Swagat Hai! Jaldi se Connect Ho Jao',
+      body: `Abhi ${stats.activeVisitors} log live online hain (${stats.onlineGirls} Girls · ${stats.onlineBoys} Boys) aur ab tak ${stats.totalVisits} log visit kar chuke hain. Live Voice/Video Call ya Chat shuru karein!`,
+      read: false,
+      createdAtMs: Date.now(),
+    };
+
+    const broadcastNotification: ServerNotification = {
+      id: `notif_visit_${Date.now()}_${crypto.randomInt(100, 999)}`,
+      targetUid: 'all',
+      actorUid: uid,
+      actorName: fullName,
+      actorGender: gender,
+      actorState: state,
+      actorDistrict: district,
+      actorCity: city,
+      actorPhoto: updatedUser.photoURL,
+      type: 'visitor_entered',
+      title: `Naye ${genderTag} Online Aaye Hain!`,
+      body: `${fullName} (${genderTag} · ${district}, ${state}) ne abhi BharatConnect join kiya hai — jaldi se Call ya Chat karein!`,
+      read: false,
+      createdAtMs: Date.now(),
+    };
+
+    liveNotifications.unshift(broadcastNotification);
+    if (liveNotifications.length > 100) {
+      liveNotifications.length = 100;
+    }
+
+    emitBroadcast('users_updated', { users: getPublicUsersList() });
+    emitBroadcast('visitor_stats', { stats });
+    emitBroadcast('leaderboard_updated', { leaderboard: getStateLeaderboardSnapshot() });
+    emitBroadcast('visitor_alert', { notification: broadcastNotification, visitor: updatedUser });
+    emitToUser(uid, 'visitor_alert', { notification: welcomeNotification, visitor: updatedUser });
+
+    res.json({
+      user: updatedUser,
+      stats,
+      welcomeNotification,
+      broadcastNotification,
+      recentNotifications: getRecentNotificationsForUser(uid),
     });
   });
 
@@ -634,6 +1089,8 @@ Sitemap: ${origin}/sitemap.xml
         : typeof body.ageVerified18Plus === 'boolean'
           ? body.ageVerified18Plus
           : existing?.ageVerified18Plus ?? true;
+
+    const streakInfo = computeNextStreak(existing);
 
     const user: ServerUser = {
       uid,
@@ -674,11 +1131,18 @@ Sitemap: ${origin}/sitemap.xml
       lastSeenMs: Date.now(),
       isVerified: existing?.isVerified ?? false,
       accountStatus: 'active',
+      referralCount: existing?.referralCount ?? 0,
+      referredByUid: existing?.referredByUid,
+      moodStatus: sanitize(body.moodStatus, 40) || existing?.moodStatus || 'Free to Talk',
+      voiceIntroUrl: sanitize(body.voiceIntroUrl, 300) || existing?.voiceIntroUrl,
+      dailyStreak: streakInfo.dailyStreak,
+      lastStreakDate: streakInfo.lastStreakDate,
     };
 
     users.set(uid, user);
     numberToUid.set(connectNumber, uid);
     emitBroadcast('users_updated', { users: getPublicUsersList() });
+    emitBroadcast('leaderboard_updated', { leaderboard: getStateLeaderboardSnapshot() });
 
     res.json({ user, freeCallLimit: FREE_CALL_LIMIT });
   });
@@ -1034,6 +1498,124 @@ Sitemap: ${origin}/sitemap.xml
     res.json({ ok: true });
   });
 
+  // 1-Tap Quick Connect: pairs via queue first, then immediately matches with best online active user
+  app.post('/api/match/quick', (req, res) => {
+    const uid = sanitize(req.body?.uid, 128);
+    const mode: 'audio' | 'video' | 'chat' =
+      req.body?.mode === 'video' ? 'video' : req.body?.mode === 'audio' ? 'audio' : 'chat';
+    const rawState = sanitize(req.body?.state, 80);
+    const targetState = rawState && rawState !== 'All' ? rawState : undefined;
+    const rawPrefGender = sanitize(req.body?.preferredGender, 20);
+    const preferredGender: 'any' | 'male' | 'female' =
+      rawPrefGender === 'male' || rawPrefGender === 'female' ? rawPrefGender : 'any';
+
+    const me = users.get(uid);
+    if (!me) {
+      res.status(404).json({ error: 'Session not ready yet.' });
+      return;
+    }
+
+    if ((mode === 'audio' || mode === 'video') && me.planTier !== 'pro' && me.callsUsed >= FREE_CALL_LIMIT) {
+      res.status(402).json({
+        error: 'FREE_LIMIT_REACHED',
+        message: 'You have completed 10 free calls. Activate a paid plan to unlock unlimited calls.',
+      });
+      return;
+    }
+
+    // 1) Queue match priority
+    for (const entry of matchQueue.values()) {
+      const candidate = users.get(entry.uid);
+      if (entry.uid === uid || !candidate) continue;
+      if (preferredGender !== 'any' && candidate.gender !== preferredGender) continue;
+      if (targetState && candidate.state !== targetState) continue;
+      matchQueue.delete(entry.uid);
+      matchQueue.delete(uid);
+      emitToUser(candidate.uid, 'match_found', { peer: me, mode, initiatorUid: uid });
+      res.json({ status: 'matched', peer: candidate, mode, source: 'queue' });
+      return;
+    }
+
+    // 2) Instant online active user fallback (eliminates endless wait spinner)
+    const candidates = Array.from(users.values()).filter(
+      (u) =>
+        u.uid !== uid &&
+        u.isOnline &&
+        u.accountStatus === 'active' &&
+        (preferredGender === 'any' || u.gender === preferredGender)
+    );
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        const aState = targetState && a.state === targetState ? 1 : 0;
+        const bState = targetState && b.state === targetState ? 1 : 0;
+        if (aState !== bState) return bState - aState;
+        return b.lastSeenMs - a.lastSeenMs;
+      });
+      const peer = candidates[0];
+      res.json({ status: 'matched', peer, mode, source: 'online_instant' });
+      return;
+    }
+
+    // 3) No other users online yet — join queue and signal lobby fallback
+    matchQueue.set(uid, {
+      uid,
+      mode,
+      state: targetState,
+      preferredGender,
+      joinedAtMs: Date.now(),
+    });
+    res.json({
+      status: 'searching',
+      queueSize: matchQueue.size,
+      onlineCount: 0,
+    });
+  });
+
+  // Live Public Welcome Lobby (real-time multi-user chat room)
+  app.get('/api/lobby', (_req, res) => {
+    res.json({ messages: lobbyMessages.slice(-80) });
+  });
+
+  app.post('/api/lobby', (req, res) => {
+    const uid = sanitize(req.body?.uid, 128);
+    const text = sanitize(req.body?.text, 400);
+    const user = users.get(uid);
+    if (!user || !text) {
+      res.status(400).json({ error: 'Valid user and non-empty message are required.' });
+      return;
+    }
+
+    let replyTo: ServerLobbyMessage['replyTo'];
+    if (req.body?.replyTo && typeof req.body.replyTo === 'object') {
+      const rid = sanitize(req.body.replyTo.id, 64);
+      const rName = sanitize(req.body.replyTo.senderName, 80);
+      const rText = sanitize(req.body.replyTo.text, 120);
+      if (rid && rName && rText) {
+        replyTo = { id: rid, senderName: rName, text: rText };
+      }
+    }
+
+    const msg: ServerLobbyMessage = {
+      id: `lobby_${Date.now()}_${crypto.randomInt(100, 999)}`,
+      senderUid: user.uid,
+      senderName: user.fullName,
+      senderGender:
+        user.gender === 'female' ? 'female' : user.gender === 'male' ? 'male' : 'other',
+      state: user.state,
+      district: user.district,
+      text,
+      replyTo,
+      createdAtMs: Date.now(),
+    };
+
+    lobbyMessages.push(msg);
+    if (lobbyMessages.length > 120) {
+      lobbyMessages.shift();
+    }
+    emitBroadcast('lobby_message', { message: msg });
+    res.status(201).json({ message: msg });
+  });
+
   // Conversations & Real-time Messaging
   app.get('/api/conversations', (req, res) => {
     const uid = sanitize(req.query.uid, 128);
@@ -1294,7 +1876,39 @@ Sitemap: ${origin}/sitemap.xml
     res.send(item.buffer);
   });
 
-  // WebRTC Calls + 10-Call Free Limit Enforcement
+  // WebRTC Calls + 10-Call Free Limit Enforcement + ICE Config + Candidate Sync Recovery
+  app.get('/api/calls/ice-config', (_req, res) => {
+    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
+      { urls: 'stun:stun.l.google.com:19302' },
+      { urls: 'stun:stun1.l.google.com:19302' },
+      { urls: 'stun:stun2.l.google.com:19302' },
+      { urls: 'stun:stun.cloudflare.com:3478' },
+    ];
+
+    const customJson = process.env.ICE_SERVERS_JSON?.trim();
+    if (customJson) {
+      try {
+        const parsed = JSON.parse(customJson);
+        if (Array.isArray(parsed)) {
+          iceServers.push(...parsed);
+        }
+      } catch {
+        // Ignore malformed custom ICE JSON
+      }
+    }
+
+    const turnUrl = process.env.TURN_URL?.trim();
+    if (turnUrl) {
+      iceServers.push({
+        urls: turnUrl.split(',').map((u) => u.trim()).filter(Boolean),
+        username: process.env.TURN_USERNAME?.trim() || undefined,
+        credential: process.env.TURN_CREDENTIAL?.trim() || undefined,
+      });
+    }
+
+    res.json({ iceServers });
+  });
+
   app.get('/api/calls', (req, res) => {
     const uid = sanitize(req.query.uid, 128);
     if (!uid) {
@@ -1305,6 +1919,16 @@ Sitemap: ${origin}/sitemap.xml
       .filter((c) => c.participantIds.includes(uid))
       .sort((a, b) => b.createdAtMs - a.createdAtMs);
     res.json({ calls: list });
+  });
+
+  app.get('/api/calls/:id', (req, res) => {
+    const callId = sanitize(req.params.id, 100);
+    const call = calls.get(callId);
+    if (!call) {
+      res.status(404).json({ error: 'Call not found.' });
+      return;
+    }
+    res.json({ call });
   });
 
   app.post('/api/calls', (req, res) => {
@@ -1331,6 +1955,8 @@ Sitemap: ${origin}/sitemap.xml
 
     caller.callsUsed += 1;
     users.set(callerId, caller);
+    recordStateActivity(caller.state, caller.district, 'call');
+    recordStateActivity(callee.state, callee.district, 'call');
 
     const now = Date.now();
     const call: ServerCall = {
@@ -1345,6 +1971,8 @@ Sitemap: ${origin}/sitemap.xml
       callType,
       status: 'ringing',
       offer: req.body?.offer,
+      callerCandidates: [],
+      calleeCandidates: [],
       createdAtMs: now,
       updatedAtMs: now,
     };
@@ -1352,6 +1980,7 @@ Sitemap: ${origin}/sitemap.xml
     calls.set(call.id, call);
     emitToUser(callerId, 'plan_updated', { user: caller });
     emitToUser(calleeId, 'incoming_call', { call });
+    emitBroadcast('leaderboard_updated', { leaderboard: getStateLeaderboardSnapshot() });
 
     res.json({ call, user: caller });
   });
@@ -1390,6 +2019,21 @@ Sitemap: ${origin}/sitemap.xml
     if (!call || !call.participantIds.includes(senderId)) {
       res.status(403).json({ error: 'Not authorized.' });
       return;
+    }
+    if (req.body?.candidate) {
+      if (senderId === call.callerId) {
+        call.callerCandidates = call.callerCandidates ?? [];
+        if (call.callerCandidates.length < 40) {
+          call.callerCandidates.push(req.body.candidate);
+        }
+      } else {
+        call.calleeCandidates = call.calleeCandidates ?? [];
+        if (call.calleeCandidates.length < 40) {
+          call.calleeCandidates.push(req.body.candidate);
+        }
+      }
+      call.updatedAtMs = Date.now();
+      calls.set(callId, call);
     }
     const peerId = call.participantIds.find((id) => id !== senderId);
     if (peerId) {
@@ -1735,6 +2379,47 @@ Sitemap: ${origin}/sitemap.xml
   // ---------------------------------------------------------------------------
   // Server-Side Gemini AI Smart Assistant & Multilingual Translation
   // ---------------------------------------------------------------------------
+  async function generateAiText(
+    ai: GoogleGenAI,
+    contents: string,
+    extraConfig?: Record<string, unknown>
+  ): Promise<string> {
+    const primaryParams = {
+      model: 'gemini-4-hydrogen',
+      contents,
+      config: {
+        ...(extraConfig ?? {}),
+        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      },
+    };
+
+    try {
+      const response = await ai.models.generateContent(primaryParams);
+      const text = (response.text ?? '').trim();
+      if (text) return text;
+      throw new Error('Empty response from primary AI model.');
+    } catch (primaryErr) {
+      const msg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+      const isAuthError =
+        msg.includes('API_KEY_INVALID') ||
+        msg.includes('PERMISSION_DENIED') ||
+        msg.includes('GEMINI_API_KEY') ||
+        msg.includes('ACCESS_TOKEN_SCOPE_INSUFFICIENT');
+      if (isAuthError) {
+        throw primaryErr;
+      }
+
+      // Brief backoff and fast fallback to gemini-3.1-flash-lite on transient load/503/timeout
+      await new Promise((r) => setTimeout(r, 350));
+      const fallbackResponse = await ai.models.generateContent({
+        model: 'gemini-3.1-flash-lite',
+        contents,
+        ...(extraConfig ? { config: extraConfig } : {}),
+      });
+      return (fallbackResponse.text ?? '').trim();
+    }
+  }
+
   app.post('/api/ai/assist', async (req, res) => {
     const mode = sanitize(req.body?.mode, 32);
     const text = sanitize(req.body?.text, 1500);
@@ -1749,13 +2434,13 @@ Sitemap: ${origin}/sitemap.xml
       const ai = getGeminiClient();
 
       if (mode === 'translate') {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Translate the following message naturally into ${targetLanguage}. Keep tone friendly and accurate, and return only the translated text.\n\nMessage:\n${text}`,
-        });
+        const translatedText = await generateAiText(
+          ai,
+          `Translate the following message naturally into ${targetLanguage}. Keep tone friendly and accurate, and return only the translated text.\n\nMessage:\n${text}`
+        );
         res.json({
           mode,
-          translatedText: (response.text ?? '').trim(),
+          translatedText,
           targetLanguage,
           aiLabeled: true,
         });
@@ -1763,10 +2448,10 @@ Sitemap: ${origin}/sitemap.xml
       }
 
       if (mode === 'smart_search') {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Convert this natural-language BharatConnect people search into structured discovery filters: "${text}". Use standard Indian state names if mentioned (or "All"), standard language names if mentioned (or "All"), gender ("any", "male", or "female"), and a concise interest keyword.`,
-          config: {
+        const rawJson = await generateAiText(
+          ai,
+          `Convert this natural-language BharatConnect people search into structured discovery filters: "${text}". Use standard Indian state names if mentioned (or "All"), standard language names if mentioned (or "All"), gender ("any", "male", or "female"), and a concise interest keyword.`,
+          {
             responseMimeType: 'application/json',
             responseSchema: {
               type: Type.OBJECT,
@@ -1778,31 +2463,38 @@ Sitemap: ${origin}/sitemap.xml
                 summary: { type: Type.STRING, description: '1-sentence human explanation of applied filters' },
               },
             },
-          },
-        });
-        const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, string>;
+          }
+        );
+        const cleaned = rawJson.replace(/^```(?:json)?\s*|\s*```$/g, '').trim() || '{}';
+        const parsed = JSON.parse(cleaned) as Record<string, string>;
         res.json({ mode, filters: parsed, aiLabeled: true });
         return;
       }
 
       if (mode === 'debate_topics') {
-        const response = await ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Suggest 4 balanced, engaging 5-minute debate motions in simple English/Hindi mix relevant to: "${text}". Return plain numbered items.`,
-        });
-        res.json({ mode, result: (response.text ?? '').trim(), aiLabeled: true });
+        const result = await generateAiText(
+          ai,
+          `Suggest 4 balanced, engaging 5-minute debate motions in simple English/Hindi mix relevant to: "${text}". Return plain numbered items.`
+        );
+        res.json({ mode, result, aiLabeled: true });
         return;
       }
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `You are BharatConnect AI Smart Assistant helping Indian and global users craft friendly bios, suggest conversation starters, or explore state/district communities safely without ever asking for or exposing private contact numbers or home addresses.\n\nUser prompt:\n${text}`,
-      });
-      res.json({ mode: mode || 'chat', result: (response.text ?? '').trim(), aiLabeled: true });
+      const result = await generateAiText(
+        ai,
+        `You are BharatConnect AI Smart Assistant helping Indian and global users craft friendly bios, suggest conversation starters, or explore state/district communities safely without ever asking for or exposing private contact numbers or home addresses.\n\nUser prompt:\n${text}`
+      );
+      res.json({ mode: mode || 'chat', result, aiLabeled: true });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'AI Assistant temporarily unavailable.';
-      const status = msg.includes('GEMINI_API_KEY') ? 503 : 500;
-      res.status(status).json({ error: msg });
+      const rawMsg = err instanceof Error ? err.message : 'AI Assistant temporarily unavailable.';
+      const isMissingOrInvalidKey =
+        rawMsg.includes('GEMINI_API_KEY') ||
+        rawMsg.includes('API_KEY_INVALID') ||
+        rawMsg.includes('PERMISSION_DENIED');
+      const friendlyMsg = isMissingOrInvalidKey
+        ? 'AI key is missing or invalid on the server. Add GEMINI_API_KEY in AI Studio Secrets or Render Environment Variables.'
+        : 'AI service is busy right now. Please tap Retry in a moment.';
+      res.status(isMissingOrInvalidKey ? 503 : 502).json({ error: friendlyMsg });
     }
   });
 
@@ -1850,13 +2542,22 @@ Sitemap: ${origin}/sitemap.xml
         next();
         return;
       }
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate');
+      res.setHeader('X-Robots-Tag', 'index, follow');
       if (cachedIndexHtml) {
         const origin = resolvePublicOrigin(req);
-        const localizedHtml =
+        let localizedHtml =
           origin === DEFAULT_PUBLIC_ORIGIN
             ? cachedIndexHtml
             : cachedIndexHtml.split(DEFAULT_PUBLIC_ORIGIN).join(origin);
+        const verificationCode = process.env.GOOGLE_SITE_VERIFICATION?.trim();
+        if (verificationCode) {
+          const escapedCode = verificationCode.replace(/"/g, '&quot;');
+          localizedHtml = localizedHtml.replace(
+            '</head>',
+            `    <meta name="google-site-verification" content="${escapedCode}" />\n  </head>`
+          );
+        }
         res.type('text/html; charset=utf-8').send(localizedHtml);
         return;
       }

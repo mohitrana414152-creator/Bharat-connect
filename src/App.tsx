@@ -1,43 +1,43 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useScroll, useSpring } from 'motion/react';
 import {
+  Bell,
   Crown,
+  Eye,
   History,
   LayoutGrid,
+  Loader2,
   MapPin,
+  Megaphone,
   Menu,
   MessageSquare,
   Phone,
   Settings,
   Sparkles,
+  Video,
   X,
 } from 'lucide-react';
-import { AIAssistantView } from './components/AIAssistantView';
-import { AppShareModal } from './components/AppShareModal';
 import { Avatar } from './components/Avatar';
 import { BharatConnectLogo } from './components/BharatConnectLogo';
 import { CallOverlay } from './components/CallOverlay';
-import { CallsView } from './components/CallsView';
-import { ChatView } from './components/ChatView';
-import { DiscoverView } from './components/DiscoverView';
+import { EntryGenderGate } from './components/EntryGenderGate';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { HomeView } from './components/HomeView';
 import { OfflineIndicator } from './components/OfflineIndicator';
-import { ProfileModal } from './components/ProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
-import { ReportModal } from './components/ReportModal';
-import { SettingsView } from './components/SettingsView';
-import { SuperHubView } from './components/SuperHubView';
-import { PaymentPlanContent, UpgradePlanModal } from './components/UpgradePlanModal';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { useWebRTCCall } from './hooks/useWebRTCCall';
 import {
+  confirmVisitorEntry,
   ensureDirectConversation,
   fetchAllUsers,
   fetchHubState,
+  fetchLobbyMessages,
+  fetchStateLeaderboard,
   fetchUserCalls,
   fetchUserConversations,
+  fetchVisitorStats,
   FREE_CALL_LIMIT,
   hydrateCall,
   hydrateConversation,
@@ -46,6 +46,7 @@ import {
   joinLiveMatch,
   leaveLiveMatch,
   lookupUserByNumberOrHandle,
+  quickConnectMatch,
 } from './services/connectService';
 import type {
   AppView,
@@ -56,8 +57,65 @@ import type {
   Conversation,
   HubStateSnapshot,
   HubSubTab,
+  LiveVisitorNotification,
+  LobbyMessage,
+  StateLeaderboardEntry,
   UserProfile,
+  VisitorStats,
 } from './types';
+import {
+  bindGlobalAudioUnlock,
+  playNotificationChime,
+  showSystemNotification,
+  unlockAlertAudio,
+  type ChimeKind,
+} from './utils/notifySound';
+
+const DiscoverView = lazy(() =>
+  import('./components/DiscoverView').then((m) => ({ default: m.DiscoverView }))
+);
+const SuperHubView = lazy(() =>
+  import('./components/SuperHubView').then((m) => ({ default: m.SuperHubView }))
+);
+const AIAssistantView = lazy(() =>
+  import('./components/AIAssistantView').then((m) => ({ default: m.AIAssistantView }))
+);
+const CallsView = lazy(() =>
+  import('./components/CallsView').then((m) => ({ default: m.CallsView }))
+);
+const ChatView = lazy(() =>
+  import('./components/ChatView').then((m) => ({ default: m.ChatView }))
+);
+const NotificationsView = lazy(() =>
+  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
+const SettingsView = lazy(() =>
+  import('./components/SettingsView').then((m) => ({ default: m.SettingsView }))
+);
+const PromoteEarnView = lazy(() =>
+  import('./components/PromoteEarnView').then((m) => ({ default: m.PromoteEarnView }))
+);
+const ProfileModal = lazy(() =>
+  import('./components/ProfileModal').then((m) => ({ default: m.ProfileModal }))
+);
+const ReportModal = lazy(() =>
+  import('./components/ReportModal').then((m) => ({ default: m.ReportModal }))
+);
+const AppShareModal = lazy(() =>
+  import('./components/AppShareModal').then((m) => ({ default: m.AppShareModal }))
+);
+const UpgradePlanModal = lazy(() =>
+  import('./components/UpgradePlanModal').then((m) => ({ default: m.UpgradePlanModal }))
+);
+const PaymentPlanContent = lazy(() =>
+  import('./components/UpgradePlanModal').then((m) => ({ default: m.PaymentPlanContent }))
+);
+
+const TabFallback = (
+  <div className="mx-auto max-w-4xl min-h-[240px] flex items-center justify-center rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-8">
+    <Loader2 className="h-6 w-6 animate-spin text-[#6C4DFF]" />
+  </div>
+);
 
 function readStoredList<T>(key: string): T[] {
   try {
@@ -82,6 +140,13 @@ const DirectWorkspace: React.FC = () => {
   const { profile, refreshSessionUser } = useAuth();
   const [view, setView] = useState<AppView>('home');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const { scrollYProgress } = useScroll();
+  const smoothScrollProgress = useSpring(scrollYProgress, {
+    stiffness: 180,
+    damping: 28,
+    restDelta: 0.001,
+  });
 
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
@@ -133,11 +198,103 @@ const DirectWorkspace: React.FC = () => {
   );
   const [inspectedUser, setInspectedUser] = useState<UserProfile | null>(null);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [lobbyMessages, setLobbyMessages] = useState<LobbyMessage[]>([]);
+  const [stateLeaderboard, setStateLeaderboard] = useState<StateLeaderboardEntry[]>([]);
+  const [referredByUid] = useState<string | undefined>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return params.get('ref')?.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  });
   const [reportTarget, setReportTarget] = useState<{
     user: UserProfile;
     conversationId?: string;
   } | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [visitorStats, setVisitorStats] = useState<VisitorStats>({
+    totalVisits: 0,
+    uniqueVisitors: 0,
+    activeVisitors: 1,
+    boysVisits: 0,
+    girlsVisits: 0,
+    onlineBoys: 0,
+    onlineGirls: 0,
+  });
+  const [visitorNotifications, setVisitorNotifications] = useState<LiveVisitorNotification[]>([]);
+  const [liveAlertPopup, setLiveAlertPopup] = useState<LiveVisitorNotification | null>(null);
+  const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('bc_notifications_enabled_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('bc_sound_enabled_v1');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const [entryGateOpen, setEntryGateOpen] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('bc_entry_confirmed_v2') !== '1';
+    } catch {
+      return true;
+    }
+  });
+  const [entrySubmitting, setEntrySubmitting] = useState(false);
+  const [entryError, setEntryError] = useState<string | null>(null);
+  const notificationsEnabledRef = useRef(notificationsEnabled);
+  const soundEnabledRef = useRef(soundEnabled);
+  const livePopupTimerRef = useRef<number | null>(null);
+  const viewRef = useRef(view);
+  const selectedConvRef = useRef(selectedConversationId);
+  const visitorStatsRef = useRef(visitorStats);
+  const usersRef = useRef(users);
+
+  useEffect(() => {
+    viewRef.current = view;
+  }, [view]);
+
+  useEffect(() => {
+    selectedConvRef.current = selectedConversationId;
+  }, [selectedConversationId]);
+
+  useEffect(() => {
+    visitorStatsRef.current = visitorStats;
+  }, [visitorStats]);
+
+  useEffect(() => {
+    usersRef.current = users;
+  }, [users]);
+
+  useEffect(() => {
+    return bindGlobalAudioUnlock();
+  }, []);
+
+  useEffect(() => {
+    notificationsEnabledRef.current = notificationsEnabled;
+    try {
+      window.localStorage.setItem('bc_notifications_enabled_v1', notificationsEnabled ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+  }, [notificationsEnabled]);
+
+  useEffect(() => {
+    soundEnabledRef.current = soundEnabled;
+    try {
+      window.localStorage.setItem('bc_sound_enabled_v1', soundEnabled ? '1' : '0');
+    } catch {
+      // Ignore
+    }
+  }, [soundEnabled]);
+
   const [mapsApiKey, setMapsApiKey] = useState<string>(
     () => (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined) || ''
   );
@@ -147,6 +304,18 @@ const DirectWorkspace: React.FC = () => {
     const onQuotaExceeded = () => setGmpQuotaExceeded(true);
     window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
     return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
+
+  useEffect(() => {
+    const canonicalUrl = `${window.location.origin}${window.location.pathname}`;
+    const canonicalLink = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (canonicalLink) canonicalLink.href = canonicalUrl;
+    const ogUrl = document.querySelector<HTMLMetaElement>('meta[property="og:url"]');
+    if (ogUrl) ogUrl.content = canonicalUrl;
+    const ogImage = document.querySelector<HTMLMetaElement>('meta[property="og:image"]');
+    if (ogImage) ogImage.content = `${window.location.origin}/og-preview.jpg`;
+    const twitterImage = document.querySelector<HTMLMetaElement>('meta[name="twitter:image"]');
+    if (twitterImage) twitterImage.content = `${window.location.origin}/og-preview.jpg`;
   }, []);
 
   useEffect(() => {
@@ -201,13 +370,15 @@ const DirectWorkspace: React.FC = () => {
     toggleMute,
     toggleCamera,
     toggleSpeaker,
+    toggleScreenShare,
+    toggleAudioOnlyMode,
     switchCamera,
     setVideoQuality,
     sendInCallReaction,
     handleIncomingCallSignal,
     handleCallUpdatedSignal,
     handleIceCandidateSignal,
-  } = useWebRTCCall(profile, true, callCallbacks);
+  } = useWebRTCCall(profile, soundEnabled, callCallbacks);
 
   const incomingSignalRef = useRef(handleIncomingCallSignal);
   const updatedSignalRef = useRef(handleCallUpdatedSignal);
@@ -273,6 +444,124 @@ const DirectWorkspace: React.FC = () => {
       .catch(() => {});
   }, [profile?.uid]);
 
+  const triggerLiveAlertFeedback = useCallback(
+    (notif: LiveVisitorNotification, chimeKind: ChimeKind = 'alert') => {
+      if (!notificationsEnabledRef.current) return;
+      setLiveAlertPopup(notif);
+      if (livePopupTimerRef.current) {
+        window.clearTimeout(livePopupTimerRef.current);
+      }
+      livePopupTimerRef.current = window.setTimeout(() => {
+        setLiveAlertPopup((prev) => (prev?.id === notif.id ? null : prev));
+      }, 9000);
+
+      if (soundEnabledRef.current) {
+        playNotificationChime(chimeKind);
+      }
+
+      void showSystemNotification(notif.title, notif.body, {
+        tag: notif.id,
+        url: notif.type === 'welcome_connect' ? '/?tab=home' : '/?tab=notifications',
+        renotify: true,
+      });
+    },
+    []
+  );
+
+  // Send an outside-the-browser reminder when user leaves/minimizes + every 1 hour
+  useEffect(() => {
+    if (!notificationsEnabled) return;
+
+    let exitTimerId: number | null = null;
+
+    const fireHourlyCheck = () => {
+      if (!notificationsEnabledRef.current) return;
+      const now = Date.now();
+      let last1h = now;
+      try {
+        const stored = window.localStorage.getItem('bc_last_1h_notif_at');
+        if (stored) {
+          last1h = Number(stored) || now;
+        } else {
+          window.localStorage.setItem('bc_last_1h_notif_at', String(now));
+          return;
+        }
+      } catch {
+        return;
+      }
+
+      if (now - last1h >= 60 * 60 * 1000) {
+        try {
+          window.localStorage.setItem('bc_last_1h_notif_at', String(now));
+        } catch {
+          // Ignore
+        }
+        const snap = visitorStatsRef.current;
+        const title = 'BharatConnect — Jaldi se Connect Ho Jao!';
+        const body = `Abhi ${snap.activeVisitors} log online hain (${snap.onlineGirls} Girls · ${snap.onlineBoys} Boys)! Naye doston se Voice Call, Video Call ya Chat shuru karein.`;
+
+        if (soundEnabledRef.current) {
+          playNotificationChime('alert');
+        }
+        void showSystemNotification(title, body, {
+          tag: 'bharatconnect-1h-reminder',
+          url: '/?tab=home',
+          renotify: true,
+        });
+      }
+    };
+
+    const handleVisibilityOrExit = () => {
+      if (document.visibilityState === 'hidden') {
+        if (exitTimerId) window.clearTimeout(exitTimerId);
+        exitTimerId = window.setTimeout(() => {
+          if (document.visibilityState !== 'hidden' || !notificationsEnabledRef.current) return;
+          const now = Date.now();
+          let lastExit = 0;
+          try {
+            lastExit = Number(window.localStorage.getItem('bc_last_exit_notif_at') || '0');
+          } catch {
+            lastExit = 0;
+          }
+          if (now - lastExit < 90_000) return;
+          try {
+            window.localStorage.setItem('bc_last_exit_notif_at', String(now));
+          } catch {
+            // Ignore
+          }
+          const snap = visitorStatsRef.current;
+          const title = 'BharatConnect — Log Online Wait Kar Rahe Hain!';
+          const body = `Abhi ${snap.activeVisitors} log live hain (${snap.onlineGirls} Girls · ${snap.onlineBoys} Boys). Wapas aakar turant Voice/Video Call ya Chat karein!`;
+          if (soundEnabledRef.current) {
+            playNotificationChime('alert');
+          }
+          void showSystemNotification(title, body, {
+            tag: 'bharatconnect-outside-alert',
+            url: '/?tab=home',
+            renotify: true,
+          });
+        }, 3000);
+      } else {
+        if (exitTimerId) {
+          window.clearTimeout(exitTimerId);
+          exitTimerId = null;
+        }
+        fireHourlyCheck();
+      }
+    };
+
+    const intervalId = window.setInterval(fireHourlyCheck, 60_000);
+    document.addEventListener('visibilitychange', handleVisibilityOrExit);
+    window.addEventListener('pagehide', handleVisibilityOrExit);
+
+    return () => {
+      if (exitTimerId) window.clearTimeout(exitTimerId);
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibilityOrExit);
+      window.removeEventListener('pagehide', handleVisibilityOrExit);
+    };
+  }, [notificationsEnabled]);
+
   // Initial fetch & real-time SSE stream
   useEffect(() => {
     if (!profile?.uid) return;
@@ -281,17 +570,34 @@ const DirectWorkspace: React.FC = () => {
 
     const loadInitial = async () => {
       try {
-        const [userList, convList, callList, initialHub] = await Promise.all([
-          fetchAllUsers(),
-          fetchUserConversations(uid),
-          fetchUserCalls(uid),
-          fetchHubState(),
-        ]);
+        const [userList, convList, callList, initialHub, visitorSnap, lobbyList, leaderboardList] =
+          await Promise.all([
+            fetchAllUsers(),
+            fetchUserConversations(uid),
+            fetchUserCalls(uid),
+            fetchHubState(),
+            fetchVisitorStats(uid),
+            fetchLobbyMessages(),
+            fetchStateLeaderboard(),
+          ]);
         if (disposed) return;
         setUsers(userList);
         setConversations(convList);
         setCalls(callList);
         setHubState(initialHub);
+        setVisitorStats(visitorSnap.stats);
+        setLobbyMessages(lobbyList);
+        setStateLeaderboard(leaderboardList);
+        if (Array.isArray(visitorSnap.notifications)) {
+          setVisitorNotifications((prev) => {
+            const seen = new Set(prev.map((n) => n.id));
+            const merged = [...prev];
+            visitorSnap.notifications.forEach((n) => {
+              if (!seen.has(n.id)) merged.push(n);
+            });
+            return merged.sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 60);
+          });
+        }
       } catch {
         // Ignore offline initial fetch
       }
@@ -299,6 +605,97 @@ const DirectWorkspace: React.FC = () => {
     void loadInitial();
 
     const evtSource = new EventSource(`/api/events?uid=${encodeURIComponent(uid)}`);
+
+    evtSource.addEventListener('leaderboard_updated', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          leaderboard?: StateLeaderboardEntry[];
+        };
+        if (Array.isArray(data.leaderboard)) {
+          setStateLeaderboard(data.leaderboard);
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    evtSource.addEventListener('lobby_sync', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { messages?: LobbyMessage[] };
+        if (Array.isArray(data.messages)) {
+          setLobbyMessages(data.messages);
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    evtSource.addEventListener('lobby_message', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { message?: LobbyMessage };
+        if (data.message) {
+          const incoming = data.message;
+          setLobbyMessages((prev) => {
+            if (prev.some((m) => m.id === incoming.id)) return prev;
+            return [...prev, incoming].slice(-100);
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    evtSource.addEventListener('visitor_stats', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { stats?: VisitorStats };
+        if (data.stats) {
+          setVisitorStats(data.stats);
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    evtSource.addEventListener('notifications_sync', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          notifications?: LiveVisitorNotification[];
+        };
+        if (Array.isArray(data.notifications)) {
+          setVisitorNotifications((prev) => {
+            const seen = new Set(prev.map((n) => n.id));
+            const merged = [...prev];
+            data.notifications!.forEach((n) => {
+              if (!seen.has(n.id)) merged.push(n);
+            });
+            return merged.sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 60);
+          });
+        }
+      } catch {
+        // Ignore
+      }
+    });
+
+    evtSource.addEventListener('visitor_alert', (ev) => {
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as {
+          notification?: LiveVisitorNotification;
+          visitor?: Record<string, unknown>;
+        };
+        if (!data.notification) return;
+        const notif = data.notification;
+        // Skip showing broadcast alert about self; user receives personalized welcome_connect instead
+        if (notif.type === 'visitor_entered' && notif.actorUid === uid) return;
+
+        setVisitorNotifications((prev) => {
+          if (prev.some((n) => n.id === notif.id)) return prev;
+          return [notif, ...prev].slice(0, 60);
+        });
+        triggerLiveAlertFeedback(notif);
+      } catch {
+        // Ignore
+      }
+    });
 
     evtSource.addEventListener('users_updated', (ev) => {
       try {
@@ -383,10 +780,61 @@ const DirectWorkspace: React.FC = () => {
           upsertConversation(hydrateConversation(data.conversation));
         }
         if (data.conversationId && data.message) {
+          const hydratedMsg = hydrateMessage(data.message);
           setLiveMessageTick({
             conversationId: data.conversationId,
-            message: hydrateMessage(data.message),
+            message: hydratedMsg,
           });
+          if (hydratedMsg.senderId !== uid && notificationsEnabledRef.current) {
+            const sender = usersRef.current.find((u) => u.uid === hydratedMsg.senderId);
+            const senderName = sender?.fullName || 'BharatConnect Member';
+            const preview =
+              hydratedMsg.text?.trim() ||
+              (hydratedMsg.type === 'image'
+                ? 'Photo bheja hai'
+                : hydratedMsg.type === 'audio'
+                  ? 'Voice note bheja hai'
+                  : 'Naya message aaya hai');
+            const lookingAtSameChat =
+              document.visibilityState === 'visible' &&
+              viewRef.current === 'chat' &&
+              selectedConvRef.current === data.conversationId;
+
+            if (soundEnabledRef.current) {
+              playNotificationChime('message');
+            }
+
+            if (!lookingAtSameChat) {
+              const msgNotif: LiveVisitorNotification = {
+                id: `notif_msg_${hydratedMsg.id}`,
+                targetUid: uid,
+                actorUid: hydratedMsg.senderId,
+                actorName: senderName,
+                actorGender: sender?.gender === 'female' ? 'female' : 'male',
+                actorState: sender?.state || 'India',
+                actorDistrict: sender?.district || '',
+                actorCity: sender?.city || '',
+                actorPhoto: sender?.photoURL || '',
+                type: 'visitor_entered',
+                title: `${senderName} ka Naya Message!`,
+                body: preview,
+                read: false,
+                createdAtMs: Date.now(),
+              };
+              setLiveAlertPopup(msgNotif);
+              if (livePopupTimerRef.current) {
+                window.clearTimeout(livePopupTimerRef.current);
+              }
+              livePopupTimerRef.current = window.setTimeout(() => {
+                setLiveAlertPopup((prev) => (prev?.id === msgNotif.id ? null : prev));
+              }, 8500);
+              void showSystemNotification(msgNotif.title, msgNotif.body, {
+                tag: `msg_${data.conversationId}`,
+                url: '/?tab=chat',
+                renotify: true,
+              });
+            }
+          }
         }
       } catch {
         // Ignore
@@ -505,7 +953,185 @@ const DirectWorkspace: React.FC = () => {
     );
   }, [conversations, profile]);
 
+  const unreadNotifCount = useMemo(
+    () => visitorNotifications.filter((n) => !n.read).length,
+    [visitorNotifications]
+  );
+
+  // If user already confirmed Boy/Girl earlier and opens a fresh tab session, announce visit & welcome
+  useEffect(() => {
+    if (!profile?.uid || entryGateOpen) return;
+    if (profile.gender !== 'male' && profile.gender !== 'female') {
+      setEntryGateOpen(true);
+      return;
+    }
+    try {
+      if (window.sessionStorage.getItem('bc_tab_announced_v1') === '1') return;
+      window.sessionStorage.setItem('bc_tab_announced_v1', '1');
+    } catch {
+      // Ignore
+    }
+    const entrySessionId = `${profile.uid}_tab_${Date.now()}`;
+    void confirmVisitorEntry({
+      uid: profile.uid,
+      gender: profile.gender,
+      fullName: profile.fullName,
+      state: profile.state,
+      district: profile.district,
+      city: profile.city,
+      entrySessionId,
+    })
+      .then((res) => {
+        setVisitorStats(res.stats);
+        setVisitorNotifications((prev) => {
+          const seen = new Set(prev.map((n) => n.id));
+          const next = [...prev];
+          [res.welcomeNotification, ...res.recentNotifications].forEach((n) => {
+            if (!seen.has(n.id) && !(n.type === 'visitor_entered' && n.actorUid === profile.uid)) {
+              seen.add(n.id);
+              next.push(n);
+            }
+          });
+          return next.sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 60);
+        });
+        triggerLiveAlertFeedback(res.welcomeNotification, 'welcome');
+      })
+      .catch(() => {});
+  }, [
+    entryGateOpen,
+    profile?.uid,
+    profile?.gender,
+    profile?.fullName,
+    profile?.state,
+    profile?.district,
+    profile?.city,
+    triggerLiveAlertFeedback,
+  ]);
+
   if (!profile) return null;
+
+  const handleToggleNotifications = async (enabled: boolean) => {
+    unlockAlertAudio();
+    setNotificationsEnabled(enabled);
+    if (enabled) {
+      if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+        try {
+          await Notification.requestPermission();
+        } catch {
+          // Ignore
+        }
+      }
+      if (soundEnabledRef.current) {
+        playNotificationChime('alert');
+      }
+      void showSystemNotification(
+        'BharatConnect Alerts ON!',
+        'Ab har naye visitor, message aur 1-hour reminder par aapko sound ke saath notification milega.',
+        { tag: 'bc-alerts-on', url: '/?tab=home', renotify: true }
+      );
+    }
+    showToast(enabled ? 'Live alerts & sound ON ho gaya!' : 'Live notifications pause ho gayi.');
+  };
+
+  const handleTestNotificationAndSound = async () => {
+    unlockAlertAudio();
+    if (typeof Notification !== 'undefined' && Notification.permission === 'default') {
+      try {
+        await Notification.requestPermission();
+      } catch {
+        // Ignore
+      }
+    }
+    playNotificationChime('welcome');
+    const testNotif: LiveVisitorNotification = {
+      id: `notif_test_${Date.now()}`,
+      targetUid: profile.uid,
+      actorUid: profile.uid,
+      actorName: profile.fullName,
+      actorGender: profile.gender === 'female' ? 'female' : 'male',
+      actorState: profile.state,
+      actorDistrict: profile.district,
+      actorCity: profile.city,
+      actorPhoto: profile.photoURL,
+      type: 'welcome_connect',
+      title: 'Test Alert · Sound & Notification Active!',
+      body: 'Aapka notification aur sound bilkul sahi kaam kar raha hai — app ke andar aur bahar dono jagah alert aayega.',
+      read: false,
+      createdAtMs: Date.now(),
+    };
+    setLiveAlertPopup(testNotif);
+    const shown = await showSystemNotification(testNotif.title, testNotif.body, {
+      tag: 'bc-test-alert',
+      url: '/?tab=notifications',
+      renotify: true,
+    });
+    showToast(
+      shown
+        ? 'Sound + Browser/Bahar Notification test bheja gaya!'
+        : 'Sound baj gaya! Browser Alerts ke liye upar Allow par tap karein.'
+    );
+  };
+
+  const handleConfirmEntryGate = async (payload: {
+    gender: 'male' | 'female';
+    fullName: string;
+    state: string;
+    district: string;
+    enableBrowserAlerts: boolean;
+  }) => {
+    unlockAlertAudio();
+    setEntrySubmitting(true);
+    setEntryError(null);
+    try {
+      if (
+        payload.enableBrowserAlerts &&
+        typeof Notification !== 'undefined' &&
+        Notification.permission === 'default'
+      ) {
+        try {
+          await Notification.requestPermission();
+        } catch {
+          // Ignore
+        }
+      }
+      const entrySessionId = `${profile.uid}_entry_${Date.now()}`;
+      const res = await confirmVisitorEntry({
+        uid: profile.uid,
+        gender: payload.gender,
+        fullName: payload.fullName,
+        state: payload.state,
+        district: payload.district,
+        city: payload.district,
+        entrySessionId,
+        referredByUid,
+      });
+      refreshSessionUser(res.user);
+      setVisitorStats(res.stats);
+      setVisitorNotifications((prev) => {
+        const seen = new Set(prev.map((n) => n.id));
+        const next = [...prev];
+        [res.welcomeNotification, ...res.recentNotifications].forEach((n) => {
+          if (!seen.has(n.id) && !(n.type === 'visitor_entered' && n.actorUid === profile.uid)) {
+            seen.add(n.id);
+            next.push(n);
+          }
+        });
+        return next.sort((a, b) => b.createdAtMs - a.createdAtMs).slice(0, 60);
+      });
+      try {
+        window.localStorage.setItem('bc_entry_confirmed_v2', '1');
+        window.sessionStorage.setItem('bc_tab_announced_v1', '1');
+      } catch {
+        // Ignore
+      }
+      setEntryGateOpen(false);
+      triggerLiveAlertFeedback(res.welcomeNotification, 'welcome');
+    } catch (err) {
+      setEntryError(err instanceof Error ? err.message : 'Abhi entry confirm nahi ho payi. Dobara try karein.');
+    } finally {
+      setEntrySubmitting(false);
+    }
+  };
 
   const callsUsed = profile.callsUsed ?? 0;
   const isPro = profile.planTier === 'pro';
@@ -580,6 +1206,34 @@ const DirectWorkspace: React.FC = () => {
     void leaveLiveMatch(profile.uid);
   };
 
+  const handleQuickConnect = async (
+    mode: 'audio' | 'video' | 'chat',
+    region?: { state?: string; preferredGender?: 'any' | 'male' | 'female' }
+  ) => {
+    try {
+      const result = await quickConnectMatch(profile.uid, mode, region);
+      if (result.status === 'matched') {
+        if (result.mode === 'chat') {
+          await handleOpenChat(result.peer);
+          showToast(`Connected instantly with ${result.peer.fullName}!`);
+        } else {
+          showToast(`Connecting ${result.mode} call with ${result.peer.fullName}...`);
+          void startCallRef.current(result.peer, result.mode);
+        }
+      } else {
+        setSearchingMatchMode(mode);
+        showToast('Waiting for next online visitor — say hello in Live Public Lobby below!');
+      }
+    } catch (err) {
+      const errCode = (err as Error & { code?: string })?.code;
+      if (errCode === 'FREE_LIMIT_REACHED') {
+        setUpgradeModalState('limit_reached');
+      } else {
+        showToast(err instanceof Error ? err.message : 'Quick connect failed.');
+      }
+    }
+  };
+
   const handleConnectUser = (target: UserProfile) => {
     if (connectedIds.has(target.uid)) return;
     const next = [target.uid, ...connectedIdsList];
@@ -631,12 +1285,14 @@ const DirectWorkspace: React.FC = () => {
     badge?: number;
   }[] = [
     { id: 'home', label: 'Live Call', icon: Phone },
-    { id: 'discover', label: 'India & Nearby', icon: MapPin },
+    { id: 'discover', label: 'India & Aas-Paas', icon: MapPin },
     { id: 'hub', label: 'Super Arena', icon: LayoutGrid },
     { id: 'chat', label: 'Messages', icon: MessageSquare, badge: unreadMessagesCount },
-    { id: 'calls', label: 'Recents', icon: History },
+    { id: 'calls', label: 'Call History', icon: History },
+    { id: 'promote', label: 'Promote & Earn', icon: Megaphone },
+    { id: 'notifications', label: 'Alerts & Sound', icon: Bell, badge: unreadNotifCount },
     { id: 'assistant', label: 'AI Finder', icon: Sparkles },
-    { id: 'upgrade', label: 'Plans', icon: Crown },
+    { id: 'upgrade', label: 'Plans ₹20/₹50', icon: Crown },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
@@ -644,6 +1300,12 @@ const DirectWorkspace: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#F5F7FC] dark:bg-[#0B0F24] text-[#10152F] dark:text-slate-100 flex flex-col">
+      {/* Silky Spring-Driven Top Scroll Progress Bar */}
+      <motion.div
+        aria-hidden="true"
+        style={{ scaleX: smoothScrollProgress }}
+        className="fixed top-0 left-0 right-0 h-[3px] z-50 origin-left bg-gradient-to-r from-[#6C4DFF] via-[#3287FF] to-[#F45B9A] pointer-events-none"
+      />
       {gmpQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -706,6 +1368,17 @@ const DirectWorkspace: React.FC = () => {
         </nav>
 
         <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-[#F5F7FC] dark:bg-slate-950 px-3 py-2 text-[11px] border border-slate-200/80 dark:border-slate-800 tabular-nums">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200">
+              <Eye className="h-3.5 w-3.5 text-[#6C4DFF]" />
+              <span>{visitorStats.totalVisits} Visits</span>
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+              <span>{visitorStats.activeVisitors} Live</span>
+            </span>
+          </div>
+
           <button
             type="button"
             onClick={() => setView('upgrade')}
@@ -772,6 +1445,19 @@ const DirectWorkspace: React.FC = () => {
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
+              type="button"
+              onClick={() => setView('notifications')}
+              aria-label="Open live notifications"
+              className="relative min-h-[36px] min-w-[36px] flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200"
+            >
+              <Bell className="h-4 w-4" />
+              {unreadNotifCount > 0 && (
+                <span className="absolute -top-1 -right-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#F45B9A] px-1 text-[10px] font-mono font-bold text-white tabular-nums">
+                  {unreadNotifCount}
+                </span>
+              )}
+            </button>
+            <button
               onClick={() => setView('upgrade')}
               className="min-h-[36px] inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#3287FF] px-2.5 py-1.5 text-[11px] font-semibold text-white tabular-nums shadow-sm"
             >
@@ -830,124 +1516,183 @@ const DirectWorkspace: React.FC = () => {
                   onInspectProfile={setInspectedUser}
                   onOpenUpgrade={() => setView('upgrade')}
                   onOpenShare={() => setShareModalOpen(true)}
+                  onQuickConnect={(mode, region) => void handleQuickConnect(mode, region)}
+                  lobbyMessages={lobbyMessages}
+                  onLobbyMessagePosted={(msg) =>
+                    setLobbyMessages((prev) =>
+                      prev.some((m) => m.id === msg.id) ? prev : [...prev, msg].slice(-100)
+                    )
+                  }
+                  visitorStats={visitorStats}
+                  leaderboard={stateLeaderboard}
+                  unreadNotifCount={unreadNotifCount}
+                  notificationsEnabled={notificationsEnabled}
+                  onToggleNotifications={(en) => void handleToggleNotifications(en)}
                 />
               )}
 
-              {view === 'discover' && (
-                <DiscoverView
-                  key={JSON.stringify(discoverPreset)}
-                  currentUser={profile}
-                  users={users}
-                  mapsApiKey={mapsApiKey}
-                  blockedIds={blockedIds}
-                  connectedIds={connectedIds}
-                  pendingSentIds={new Set()}
-                  followingIds={followingIds}
-                  initialFilters={discoverPreset}
-                  onOpenChat={(u) => void handleOpenChat(u)}
-                  onStartCall={handleStartCall}
-                  onSendFriendRequest={handleConnectUser}
-                  onToggleFollow={handleToggleFollow}
-                  onInspectProfile={setInspectedUser}
-                  onStartLiveMatch={(mode, region) => {
-                    setView('home');
-                    void handleStartLiveMatch(mode, region);
-                  }}
-                />
-              )}
+              {view !== 'home' && (
+                <Suspense fallback={TabFallback}>
+                  {view === 'discover' && (
+                    <DiscoverView
+                      key={JSON.stringify(discoverPreset)}
+                      currentUser={profile}
+                      users={users}
+                      mapsApiKey={mapsApiKey}
+                      blockedIds={blockedIds}
+                      connectedIds={connectedIds}
+                      pendingSentIds={new Set()}
+                      followingIds={followingIds}
+                      initialFilters={discoverPreset}
+                      onOpenChat={(u) => void handleOpenChat(u)}
+                      onStartCall={handleStartCall}
+                      onSendFriendRequest={handleConnectUser}
+                      onToggleFollow={handleToggleFollow}
+                      onInspectProfile={setInspectedUser}
+                      onStartLiveMatch={(mode, region) => {
+                        setView('home');
+                        void handleStartLiveMatch(mode, region);
+                      }}
+                    />
+                  )}
 
-              {view === 'hub' && (
-                <SuperHubView
-                  currentUser={profile}
-                  users={users}
-                  hubState={hubState}
-                  activeTab={hubTab}
-                  onChangeTab={setHubTab}
-                  onHubStateUpdated={setHubState}
-                  onStartCall={handleStartCall}
-                  onOpenChat={(u) => void handleOpenChat(u)}
-                  onInspectProfile={setInspectedUser}
-                  onToast={showToast}
-                />
-              )}
+                  {view === 'hub' && (
+                    <SuperHubView
+                      currentUser={profile}
+                      users={users}
+                      hubState={hubState}
+                      activeTab={hubTab}
+                      onChangeTab={setHubTab}
+                      onHubStateUpdated={setHubState}
+                      onStartCall={handleStartCall}
+                      onOpenChat={(u) => void handleOpenChat(u)}
+                      onInspectProfile={setInspectedUser}
+                      onToast={showToast}
+                    />
+                  )}
 
-              {view === 'assistant' && (
-                <AIAssistantView
-                  currentUser={profile}
-                  onApplyDiscoveryFilters={(filters) => {
-                    setDiscoverPreset({
-                      state: filters.state && filters.state !== 'All' ? filters.state : 'All',
-                      language:
-                        filters.language && filters.language !== 'All' ? filters.language : 'All',
-                      preferredGender:
-                        filters.preferredGender === 'male' || filters.preferredGender === 'female'
-                          ? filters.preferredGender
-                          : 'any',
-                      searchTerm: filters.interestKeyword || '',
-                    });
-                    setView('discover');
-                    showToast('AI discovery filters applied.');
-                  }}
-                  onOpenArenaDebates={() => {
-                    setHubTab('debates');
-                    setView('hub');
-                  }}
-                />
-              )}
+                  {view === 'assistant' && (
+                    <AIAssistantView
+                      currentUser={profile}
+                      onApplyDiscoveryFilters={(filters) => {
+                        setDiscoverPreset({
+                          state: filters.state && filters.state !== 'All' ? filters.state : 'All',
+                          language:
+                            filters.language && filters.language !== 'All' ? filters.language : 'All',
+                          preferredGender:
+                            filters.preferredGender === 'male' || filters.preferredGender === 'female'
+                              ? filters.preferredGender
+                              : 'any',
+                          searchTerm: filters.interestKeyword || '',
+                        });
+                        setView('discover');
+                        showToast('AI discovery filters applied.');
+                      }}
+                      onOpenArenaDebates={() => {
+                        setHubTab('debates');
+                        setView('hub');
+                      }}
+                    />
+                  )}
 
-              {view === 'calls' && (
-                <CallsView
-                  currentUser={profile}
-                  calls={calls}
-                  users={users}
-                  onStartCall={handleStartCall}
-                  onOpenChat={(u) => void handleOpenChat(u)}
-                  onOpenUpgrade={() => setView('upgrade')}
-                  onGoToLiveMatch={() => setView('home')}
-                />
-              )}
+                  {view === 'calls' && (
+                    <CallsView
+                      currentUser={profile}
+                      calls={calls}
+                      users={users}
+                      onStartCall={handleStartCall}
+                      onOpenChat={(u) => void handleOpenChat(u)}
+                      onOpenUpgrade={() => setView('upgrade')}
+                      onGoToLiveMatch={() => setView('home')}
+                    />
+                  )}
 
-              {view === 'chat' && (
-                <ChatView
-                  currentUser={profile}
-                  users={users}
-                  conversations={conversations}
-                  selectedConversationId={selectedConversationId}
-                  blockedIds={blockedIds}
-                  liveMessageTick={liveMessageTick}
-                  liveTypingEvent={liveTypingEvent}
-                  liveReadEvent={liveReadEvent}
-                  liveDeleteEvent={liveDeleteEvent}
-                  onSelectConversation={setSelectedConversationId}
-                  onOpenChat={(u) => void handleOpenChat(u)}
-                  onStartCall={handleStartCall}
-                  onBlockUser={handleBlockUser}
-                  onReportUser={(u, convId) => setReportTarget({ user: u, conversationId: convId })}
-                  onInspectProfile={setInspectedUser}
-                  onConversationUpdated={upsertConversation}
-                />
-              )}
+                  {view === 'chat' && (
+                    <ChatView
+                      currentUser={profile}
+                      users={users}
+                      conversations={conversations}
+                      selectedConversationId={selectedConversationId}
+                      blockedIds={blockedIds}
+                      liveMessageTick={liveMessageTick}
+                      liveTypingEvent={liveTypingEvent}
+                      liveReadEvent={liveReadEvent}
+                      liveDeleteEvent={liveDeleteEvent}
+                      onSelectConversation={setSelectedConversationId}
+                      onOpenChat={(u) => void handleOpenChat(u)}
+                      onStartCall={handleStartCall}
+                      onBlockUser={handleBlockUser}
+                      onReportUser={(u, convId) => setReportTarget({ user: u, conversationId: convId })}
+                      onInspectProfile={setInspectedUser}
+                      onConversationUpdated={upsertConversation}
+                    />
+                  )}
 
-              {view === 'upgrade' && (
-                <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-8">
-                  <PaymentPlanContent
-                    currentUser={profile}
-                    calls={calls}
-                    reason={callsLeft === 0 && !isPro ? 'limit_reached' : 'voluntary'}
-                    onUpgraded={(updatedUser) => {
-                      refreshSessionUser(updatedUser);
-                      showToast('BharatConnect Pro activated! Unlimited calling unlocked.');
-                      setView('home');
-                    }}
-                  />
-                </div>
-              )}
+                  {view === 'promote' && (
+                    <PromoteEarnView currentUser={profile} onToast={showToast} />
+                  )}
 
-              {view === 'settings' && (
-                <SettingsView
-                  onNavigate={setView}
-                  onOpenUpgrade={() => setView('upgrade')}
-                />
+                  {view === 'notifications' && (
+                    <NotificationsView
+                      currentUser={profile}
+                      users={users}
+                      visitorStats={visitorStats}
+                      notifications={visitorNotifications}
+                      notificationsEnabled={notificationsEnabled}
+                      soundEnabled={soundEnabled}
+                      onToggleNotifications={(en) => void handleToggleNotifications(en)}
+                      onToggleSound={(en) => {
+                        unlockAlertAudio();
+                        setSoundEnabled(en);
+                        if (en) playNotificationChime('alert');
+                      }}
+                      onTestAlertSound={() => void handleTestNotificationAndSound()}
+                      onMarkRead={(id) =>
+                        setVisitorNotifications((prev) =>
+                          prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+                        )
+                      }
+                      onMarkAllRead={() =>
+                        setVisitorNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+                      }
+                      onOpenChat={(u) => void handleOpenChat(u)}
+                      onStartCall={handleStartCall}
+                      onReopenGenderGate={() => setEntryGateOpen(true)}
+                    />
+                  )}
+
+                  {view === 'upgrade' && (
+                    <div className="mx-auto max-w-3xl rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-8">
+                      <PaymentPlanContent
+                        currentUser={profile}
+                        calls={calls}
+                        reason={callsLeft === 0 && !isPro ? 'limit_reached' : 'voluntary'}
+                        onUpgraded={(updatedUser) => {
+                          refreshSessionUser(updatedUser);
+                          showToast('BharatConnect Pro chalu ho gaya! Ab Unlimited Calling karein.');
+                          setView('home');
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  {view === 'settings' && (
+                    <SettingsView
+                      onNavigate={setView}
+                      onOpenUpgrade={() => setView('upgrade')}
+                      notificationsEnabled={notificationsEnabled}
+                      soundEnabled={soundEnabled}
+                      onToggleNotifications={(en) => void handleToggleNotifications(en)}
+                      onToggleSound={(en) => {
+                        unlockAlertAudio();
+                        setSoundEnabled(en);
+                        if (en) playNotificationChime('alert');
+                      }}
+                      onTestAlertSound={() => void handleTestNotificationAndSound()}
+                      onReopenGenderGate={() => setEntryGateOpen(true)}
+                    />
+                  )}
+                </Suspense>
               )}
             </motion.div>
           </AnimatePresence>
@@ -980,7 +1725,7 @@ const DirectWorkspace: React.FC = () => {
                     />
                   )}
                   <Icon className="h-5 w-5" />
-                  <span className="mt-1">{item.label}</span>
+                  <span className="mt-1 truncate max-w-full px-0.5">{item.label}</span>
                   {item.badge && item.badge > 0 ? (
                     <span className="absolute top-1 right-3 h-2 w-2 rounded-full bg-[#F45B9A]" />
                   ) : null}
@@ -1080,68 +1825,73 @@ const DirectWorkspace: React.FC = () => {
       </AnimatePresence>
 
       {/* Profile Inspection Modal */}
-      {inspectedUser && (
-        <ProfileModal
-          currentUser={profile}
-          targetUser={inspectedUser}
-          isConnected={connectedIds.has(inspectedUser.uid)}
-          isFollowing={followingIds.has(inspectedUser.uid)}
-          hasPendingOutgoing={false}
-          hasPendingIncoming={false}
-          isBlocked={blockedIds.has(inspectedUser.uid)}
-          onClose={() => setInspectedUser(null)}
-          onMessage={(u) => void handleOpenChat(u)}
-          onCall={handleStartCall}
-          onSendRequest={handleConnectUser}
-          onToggleFollow={handleToggleFollow}
-          onBlock={handleBlockUser}
-          onReport={(u) => {
-            setInspectedUser(null);
-            setReportTarget({ user: u });
-          }}
-        />
-      )}
-
-      {/* Report Modal */}
-      {reportTarget && (
-        <ReportModal
-          reporterId={profile.uid}
-          targetUser={reportTarget.user}
-          conversationId={reportTarget.conversationId}
-          onClose={() => setReportTarget(null)}
-          onSuccess={() => {
-            setReportTarget(null);
-            showToast('Report submitted. Thank you for keeping BharatConnect safe.');
-          }}
-        />
-      )}
-
-      {/* App Link Share Modal */}
-      <AnimatePresence>
-        {shareModalOpen && (
-          <AppShareModal
-            username={profile.username}
-            onClose={() => setShareModalOpen(false)}
-          />
-        )}
-      </AnimatePresence>
-
-      {/* Paid Plan QR Upgrade Modal (triggers automatically after 10 free calls) */}
-      <AnimatePresence>
-        {upgradeModalState && (
-          <UpgradePlanModal
+      <Suspense fallback={null}>
+        {inspectedUser && (
+          <ProfileModal
             currentUser={profile}
-            calls={calls}
-            reason={upgradeModalState}
-            onClose={() => setUpgradeModalState(null)}
-            onUpgraded={(updatedUser) => {
-              refreshSessionUser(updatedUser);
-              setUpgradeModalState(null);
-              showToast('BharatConnect Pro activated! Unlimited calling unlocked.');
+            targetUser={inspectedUser}
+            isConnected={connectedIds.has(inspectedUser.uid)}
+            isFollowing={followingIds.has(inspectedUser.uid)}
+            hasPendingOutgoing={false}
+            hasPendingIncoming={false}
+            isBlocked={blockedIds.has(inspectedUser.uid)}
+            onClose={() => setInspectedUser(null)}
+            onMessage={(u) => void handleOpenChat(u)}
+            onCall={handleStartCall}
+            onSendRequest={handleConnectUser}
+            onToggleFollow={handleToggleFollow}
+            onBlock={handleBlockUser}
+            onReport={(u) => {
+              setInspectedUser(null);
+              setReportTarget({ user: u });
             }}
           />
         )}
-      </AnimatePresence>
+
+        {/* Report Modal */}
+        {reportTarget && (
+          <ReportModal
+            reporterId={profile.uid}
+            targetUser={reportTarget.user}
+            conversationId={reportTarget.conversationId}
+            onClose={() => setReportTarget(null)}
+            onSuccess={() => {
+              setReportTarget(null);
+              showToast('Report submitted. Thank you for keeping BharatConnect safe.');
+            }}
+          />
+        )}
+
+        {/* App Link Share Modal */}
+        <AnimatePresence>
+          {shareModalOpen && (
+            <AppShareModal
+              uid={profile.uid}
+              connectNumber={profile.connectNumber}
+              username={profile.username}
+              referralCount={profile.referralCount ?? 0}
+              onClose={() => setShareModalOpen(false)}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Paid Plan QR Upgrade Modal (triggers automatically after 10 free calls) */}
+        <AnimatePresence>
+          {upgradeModalState && (
+            <UpgradePlanModal
+              currentUser={profile}
+              calls={calls}
+              reason={upgradeModalState}
+              onClose={() => setUpgradeModalState(null)}
+              onUpgraded={(updatedUser) => {
+                refreshSessionUser(updatedUser);
+                setUpgradeModalState(null);
+                showToast('BharatConnect Pro activated! Unlimited calling unlocked.');
+              }}
+            />
+          )}
+        </AnimatePresence>
+      </Suspense>
 
       {/* WebRTC Voice & Video Call Overlay */}
       <CallOverlay
@@ -1156,16 +1906,175 @@ const DirectWorkspace: React.FC = () => {
         onToggleMute={toggleMute}
         onToggleCamera={toggleCamera}
         onToggleSpeaker={toggleSpeaker}
+        onToggleScreenShare={() => void toggleScreenShare()}
+        onToggleAudioOnlyMode={() => void toggleAudioOnlyMode()}
         onSwitchCamera={() => void switchCamera()}
         onChangeVideoQuality={(preset) => void setVideoQuality(preset)}
         onSendReaction={sendInCallReaction}
       />
 
+      {/* Mandatory First-Entry Boy / Girl Confirmation Gate */}
+      <AnimatePresence>
+        {entryGateOpen && (
+          <EntryGenderGate
+            currentUser={profile}
+            visitorStats={visitorStats}
+            submitting={entrySubmitting}
+            error={entryError}
+            notificationsEnabled={notificationsEnabled}
+            onToggleNotifications={(en) => void handleToggleNotifications(en)}
+            onConfirmEntry={handleConfirmEntryGate}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Interactive Real-Time Visitor Entry Notification Popup */}
+      <AnimatePresence>
+        {liveAlertPopup && !entryGateOpen && (
+          <motion.div
+            key={liveAlertPopup.id}
+            initial={{ opacity: 0, y: -24, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -16, scale: 0.96 }}
+            transition={{ duration: 0.25, ease: [0.16, 1, 0.3, 1] }}
+            role="status"
+            className="fixed top-4 right-4 z-50 w-[calc(100vw-2rem)] max-w-sm rounded-2xl border border-[#6C4DFF]/40 bg-[#10152F] text-white p-4 shadow-2xl space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span
+                  className={`mt-0.5 h-8 w-8 rounded-xl flex items-center justify-center shrink-0 ${
+                    liveAlertPopup.type === 'welcome_connect'
+                      ? 'bg-[#6C4DFF]'
+                      : liveAlertPopup.actorGender === 'female'
+                        ? 'bg-[#F45B9A]'
+                        : 'bg-[#3287FF]'
+                  }`}
+                >
+                  <Bell className="h-4 w-4 text-white" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <span>{liveAlertPopup.title}</span>
+                  </p>
+                  <p className="mt-0.5 text-xs text-indigo-100 leading-relaxed">
+                    {liveAlertPopup.body}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLiveAlertPopup(null)}
+                aria-label="Close live notification"
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {liveAlertPopup.type === 'visitor_entered' &&
+            liveAlertPopup.actorUid !== profile.uid ? (
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const actor =
+                      users.find((u) => u.uid === liveAlertPopup.actorUid) || {
+                        uid: liveAlertPopup.actorUid,
+                        fullName: liveAlertPopup.actorName,
+                        username:
+                          liveAlertPopup.actorName.toLowerCase().replace(/[^a-z0-9]+/g, '_') ||
+                          'member',
+                        usernameLower:
+                          liveAlertPopup.actorName.toLowerCase().replace(/[^a-z0-9]+/g, '_') ||
+                          'member',
+                        photoURL: liveAlertPopup.actorPhoto,
+                        ageVerified18Plus: true,
+                        gender: liveAlertPopup.actorGender,
+                        country: 'India',
+                        state: liveAlertPopup.actorState || 'Maharashtra',
+                        district: liveAlertPopup.actorDistrict || 'Mumbai',
+                        city: liveAlertPopup.actorCity || 'Mumbai',
+                        language: 'Hindi',
+                        isOnline: true,
+                        isVerified: false,
+                        accountStatus: 'active' as const,
+                      };
+                    setLiveAlertPopup(null);
+                    void handleOpenChat(actor);
+                  }}
+                  className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#3287FF] px-3 text-xs font-semibold text-white hover:bg-blue-600"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  <span>Chat Karein</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const actor =
+                      users.find((u) => u.uid === liveAlertPopup.actorUid) || {
+                        uid: liveAlertPopup.actorUid,
+                        fullName: liveAlertPopup.actorName,
+                        username:
+                          liveAlertPopup.actorName.toLowerCase().replace(/[^a-z0-9]+/g, '_') ||
+                          'member',
+                        usernameLower:
+                          liveAlertPopup.actorName.toLowerCase().replace(/[^a-z0-9]+/g, '_') ||
+                          'member',
+                        photoURL: liveAlertPopup.actorPhoto,
+                        ageVerified18Plus: true,
+                        gender: liveAlertPopup.actorGender,
+                        country: 'India',
+                        state: liveAlertPopup.actorState || 'Maharashtra',
+                        district: liveAlertPopup.actorDistrict || 'Mumbai',
+                        city: liveAlertPopup.actorCity || 'Mumbai',
+                        language: 'Hindi',
+                        isOnline: true,
+                        isVerified: false,
+                        accountStatus: 'active' as const,
+                      };
+                    setLiveAlertPopup(null);
+                    handleStartCall(actor, 'video');
+                  }}
+                  className="flex-1 min-h-[34px] inline-flex items-center justify-center gap-1 rounded-xl bg-[#F45B9A] px-3 text-xs font-semibold text-white hover:opacity-95"
+                >
+                  <Video className="h-3.5 w-3.5" />
+                  <span>Video Call</span>
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveAlertPopup(null);
+                    setView('home');
+                  }}
+                  className="flex-1 min-h-[34px] rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#3287FF] px-3 text-xs font-semibold text-white"
+                >
+                  Jaldi Connect Karein
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLiveAlertPopup(null);
+                    setView('notifications');
+                  }}
+                  className="min-h-[34px] rounded-xl border border-white/20 px-3 text-xs font-semibold text-indigo-100 hover:bg-white/10"
+                >
+                  Sab Alerts
+                </button>
+              </div>
+            )}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* Action Feedback Toast */}
       {toast && (
         <div
           role="status"
-          className="fixed top-4 right-4 z-50 rounded-xl bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 text-sm shadow-xl border border-slate-700"
+          className="fixed bottom-20 md:bottom-5 right-4 z-50 rounded-xl bg-slate-900 dark:bg-slate-800 text-white px-4 py-3 text-sm shadow-xl border border-slate-700"
         >
           {toast}
         </div>

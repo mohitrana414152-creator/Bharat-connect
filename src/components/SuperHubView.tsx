@@ -542,13 +542,21 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
           </div>
 
           <div className="lg:col-span-7 space-y-4">
-            {hubState.posts.map((post) => {
+            {hubState.posts.map((post, idx) => {
               const liked = post.likedBy.includes(currentUser.uid);
               const saved = savedPostIds.includes(post.id);
               return (
-                <article
+                <motion.article
                   key={post.id}
-                  className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-3"
+                  initial={{ opacity: 0, y: 20, scale: 0.985 }}
+                  whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                  viewport={{ once: true, amount: 'some' }}
+                  transition={{
+                    duration: 0.38,
+                    delay: Math.min((idx % 5) * 0.05, 0.2),
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-3 hover:border-[#6C4DFF]/40 transition-colors"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-center gap-3">
@@ -634,7 +642,7 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
                       Reply
                     </button>
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>
@@ -932,14 +940,23 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
           </form>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {hubState.audioRooms.map((room) => {
+            {hubState.audioRooms.map((room, idx) => {
               const speakerEntry = room.speakers.find((s) => s.uid === currentUser.uid);
               const isListener = room.listeners.some((l) => l.uid === currentUser.uid);
               const isJoined = Boolean(speakerEntry) || isListener;
               return (
-                <article
+                <motion.article
                   key={room.id}
-                  className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-4"
+                  initial={{ opacity: 0, y: 18, scale: 0.985 }}
+                  whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                  viewport={{ once: true, amount: 'some' }}
+                  whileHover={{ y: -3 }}
+                  transition={{
+                    duration: 0.36,
+                    delay: Math.min((idx % 4) * 0.05, 0.2),
+                    ease: [0.16, 1, 0.3, 1],
+                  }}
+                  className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-4 hover:border-[#6C4DFF]/50 hover:shadow-md transition-all"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -1038,7 +1055,7 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
                       </>
                     )}
                   </div>
-                </article>
+                </motion.article>
               );
             })}
           </div>
@@ -1205,12 +1222,21 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {marriageProfiles.map((person) => {
+              {marriageProfiles.map((person, idx) => {
                 const shortlisted = shortlistedIds.includes(person.uid);
                 return (
-                  <article
+                  <motion.article
                     key={person.uid}
-                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 flex flex-col justify-between space-y-4"
+                    initial={{ opacity: 0, y: 20, scale: 0.98 }}
+                    whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                    viewport={{ once: true, amount: 'some' }}
+                    whileHover={{ y: -4 }}
+                    transition={{
+                      duration: 0.36,
+                      delay: Math.min((idx % 6) * 0.04, 0.2),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 flex flex-col justify-between space-y-4 hover:border-[#F45B9A]/50 hover:shadow-md transition-all"
                   >
                     <div className="space-y-2.5">
                       <button
@@ -1306,7 +1332,7 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
                         <span>Private Chat</span>
                       </button>
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })}
             </div>
@@ -1319,12 +1345,21 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-7 space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {hubState.communities.map((comm) => {
+              {hubState.communities.map((comm, idx) => {
                 const joined = comm.memberIds.includes(currentUser.uid);
                 return (
-                  <article
+                  <motion.article
                     key={comm.id}
-                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 flex flex-col justify-between space-y-3"
+                    initial={{ opacity: 0, y: 18, scale: 0.98 }}
+                    whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                    viewport={{ once: true, amount: 'some' }}
+                    whileHover={{ y: -3 }}
+                    transition={{
+                      duration: 0.35,
+                      delay: Math.min((idx % 6) * 0.04, 0.2),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 flex flex-col justify-between space-y-3 hover:border-[#6C4DFF]/50 hover:shadow-md transition-all"
                   >
                     <div>
                       <p className="text-xs font-medium text-[#3287FF]">
@@ -1367,7 +1402,7 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
                         <span>{joined ? 'Joined' : 'Join'}</span>
                       </button>
                     </div>
-                  </article>
+                  </motion.article>
                 );
               })}
             </div>
@@ -1638,10 +1673,19 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
               {hubState.listings
                 .filter((l) => l.section === listingSection)
-                .map((item) => (
-                  <div
+                .map((item, idx) => (
+                  <motion.div
                     key={item.id}
-                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F5F7FC] dark:bg-slate-950 p-4 space-y-1.5"
+                    initial={{ opacity: 0, y: 16 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, amount: 'some' }}
+                    whileHover={{ y: -3 }}
+                    transition={{
+                      duration: 0.32,
+                      delay: Math.min((idx % 6) * 0.04, 0.2),
+                      ease: [0.16, 1, 0.3, 1],
+                    }}
+                    className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F5F7FC] dark:bg-slate-950 p-4 space-y-1.5 hover:border-[#6C4DFF]/50 transition-colors"
                   >
                     <p className="text-xs font-medium text-[#3287FF]">
                       {item.location} · By {item.authorName}
@@ -1650,7 +1694,7 @@ export const SuperHubView: React.FC<SuperHubViewProps> = ({
                       {item.title}
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-300">{item.subtitle}</p>
-                  </div>
+                  </motion.div>
                 ))}
             </div>
           </section>

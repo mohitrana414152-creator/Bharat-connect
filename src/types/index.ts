@@ -42,6 +42,11 @@ export interface UserProfile {
   privacy?: UserPrivacySettings;
   isVerified: boolean;
   accountStatus: AccountStatus;
+  referralCount?: number;
+  referredByUid?: string;
+  moodStatus?: string;
+  voiceIntroUrl?: string;
+  dailyStreak?: number;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -130,11 +135,22 @@ export interface CallSession {
   status: CallStatus;
   offer?: { type: string; sdp: string };
   answer?: { type: string; sdp: string };
+  callerCandidates?: RTCIceCandidateInit[];
+  calleeCandidates?: RTCIceCandidateInit[];
   durationSeconds?: number;
   startedAt?: Timestamp;
   endedAt?: Timestamp;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
+}
+
+export interface StateLeaderboardEntry {
+  state: string;
+  topDistrict: string;
+  onlineCount: number;
+  visitsCount: number;
+  callsCount: number;
+  score: number;
 }
 
 export interface FriendRequest {
@@ -181,7 +197,36 @@ export type NotificationType =
   | 'missed_call'
   | 'friend_request'
   | 'request_accepted'
+  | 'visitor_entered'
+  | 'welcome_connect'
   | 'system_alert';
+
+export interface VisitorStats {
+  totalVisits: number;
+  uniqueVisitors: number;
+  activeVisitors: number;
+  boysVisits: number;
+  girlsVisits: number;
+  onlineBoys: number;
+  onlineGirls: number;
+}
+
+export interface LiveVisitorNotification {
+  id: string;
+  targetUid: string;
+  actorUid: string;
+  actorName: string;
+  actorGender: 'male' | 'female';
+  actorState: string;
+  actorDistrict: string;
+  actorCity: string;
+  actorPhoto?: string;
+  type: 'visitor_entered' | 'welcome_connect' | 'incoming_call' | 'message';
+  title: string;
+  body: string;
+  read: boolean;
+  createdAtMs: number;
+}
 
 export interface AppNotification {
   id: string;
@@ -352,6 +397,31 @@ export interface HubStateSnapshot {
   marriageInterests: MarriageInterestRecord[];
 }
 
+export interface LobbyMessage {
+  id: string;
+  senderUid: string;
+  senderName: string;
+  senderGender: 'male' | 'female' | 'other';
+  state: string;
+  district: string;
+  text: string;
+  replyTo?: {
+    id: string;
+    senderName: string;
+    text: string;
+  };
+  createdAtMs: number;
+}
+
+export interface AndroidReadinessStatus {
+  origin: string;
+  isHttps: boolean;
+  packageName: string;
+  sha256Configured: boolean;
+  manifestUrl: string;
+  assetLinksUrl: string;
+}
+
 export type AppView =
   | 'home'
   | 'discover'
@@ -361,6 +431,7 @@ export type AppView =
   | 'assistant'
   | 'connections'
   | 'notifications'
+  | 'promote'
   | 'upgrade'
   | 'settings'
   | 'admin';

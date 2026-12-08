@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
+  Award,
   LayoutGrid,
   Map as MapIcon,
   MapPin,
@@ -11,6 +12,7 @@ import {
   UserCheck,
   UserPlus,
   Video,
+  Volume2,
 } from 'lucide-react';
 import {
   ALL_INDIAN_STATES,
@@ -243,7 +245,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
       )}
 
       {/* Filter Controls */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4">
+      <motion.section
+        initial={{ opacity: 0, y: 16 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-4"
+      >
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div className="relative">
             <Search className="pointer-events-none absolute left-3.5 top-3.5 h-4 w-4 text-slate-400" />
@@ -373,11 +381,17 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             </button>
           ))}
         </div>
-      </section>
+      </motion.section>
 
       {/* Regional Live Match Bar */}
       {onStartLiveMatch && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/30 px-4 py-3.5">
+        <motion.div
+          initial={{ opacity: 0, y: 16 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 'some' }}
+          transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 dark:border-indigo-900/60 bg-indigo-50/70 dark:bg-indigo-950/30 px-4 py-3.5"
+        >
           <div>
             <p className="text-sm font-semibold text-indigo-950 dark:text-white">
               Live Call{' '}
@@ -429,12 +443,18 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
               <span>Video Call</span>
             </button>
           </div>
-        </div>
+        </motion.div>
       )}
 
       {/* Interactive Google Maps Regional View */}
       {showMap && (
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5">
+        <motion.section
+          initial={{ opacity: 0, y: 20, scale: 0.99 }}
+          whileInView={{ opacity: 1, y: 0, scale: 1 }}
+          viewport={{ once: true, amount: 'some' }}
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 sm:p-5"
+        >
           <IndiaRegionalMap
             apiKey={mapsApiKey}
             selectedState={stateFilter}
@@ -444,7 +464,7 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             filteredUsers={filteredUsers}
             onStartLiveMatch={onStartLiveMatch}
           />
-        </section>
+        </motion.section>
       )}
 
       {/* Results Grid */}
@@ -487,10 +507,16 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
             return (
               <motion.article
                 key={user.uid}
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.2, delay: Math.min(idx * 0.025, 0.22) }}
-                className="flex flex-col justify-between rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-[#6C4DFF]/40 transition-colors"
+                initial={{ opacity: 0, y: 20, scale: 0.98 }}
+                whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                viewport={{ once: true, amount: 'some' }}
+                whileHover={{ y: -4 }}
+                transition={{
+                  duration: 0.36,
+                  delay: Math.min((idx % 6) * 0.04, 0.2),
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                className="flex flex-col justify-between rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 hover:border-[#6C4DFF]/50 hover:shadow-md transition-all"
               >
                 <div>
                   <button
@@ -506,11 +532,18 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       isVerified={user.isVerified}
                     />
                     <div className="min-w-0 flex-1">
-                      <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate">
-                        {user.fullName}
+                      <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5">
+                        <span className="truncate">{user.fullName}</span>
+                        {(user.referralCount ?? 0) >= 3 && (
+                          <Award
+                            aria-label="Circle Ambassador"
+                            className="h-3.5 w-3.5 text-amber-500 shrink-0"
+                          />
+                        )}
                       </h3>
                       <p className="text-xs text-slate-500 dark:text-slate-400 truncate font-mono tabular-nums">
                         @{user.username} · {user.language}
+                        {user.moodStatus ? ` · ${user.moodStatus}` : ''}
                       </p>
                       <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 truncate">
                         {user.hideLocationDiscovery
@@ -519,6 +552,13 @@ export const DiscoverView: React.FC<DiscoverViewProps> = ({
                       </p>
                     </div>
                   </button>
+
+                  {user.voiceIntroUrl && (
+                    <div className="mt-3 flex items-center gap-2 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200/80 dark:border-slate-800 px-3 py-1.5">
+                      <Volume2 className="h-3.5 w-3.5 text-[#6C4DFF] shrink-0" />
+                      <audio controls src={user.voiceIntroUrl} className="w-full h-7" />
+                    </div>
+                  )}
 
                   {user.bio && (
                     <p className="mt-3 text-sm text-slate-600 dark:text-slate-300 line-clamp-2">

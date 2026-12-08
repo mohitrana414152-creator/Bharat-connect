@@ -1,5 +1,6 @@
 import type { Timestamp } from 'firebase/firestore';
 import type {
+  AndroidReadinessStatus,
   AudioRoom,
   CallSession,
   CallType,
@@ -9,11 +10,15 @@ import type {
   DebateRoom,
   HubListing,
   HubStateSnapshot,
+  LiveVisitorNotification,
+  LobbyMessage,
   MarriageInterestRecord,
   MessageReply,
   MessageType,
   SocialPost,
+  StateLeaderboardEntry,
   UserProfile,
+  VisitorStats,
 } from '../types';
 
 export const FREE_CALL_LIMIT = 10;
@@ -62,6 +67,11 @@ export function hydrateUser(raw: Record<string, unknown>): UserProfile {
     lastSeen: toTimestamp(typeof raw.lastSeenMs === 'number' ? raw.lastSeenMs : undefined),
     isVerified: Boolean(raw.isVerified),
     accountStatus: raw.accountStatus === 'suspended' ? 'suspended' : 'active',
+    referralCount: typeof raw.referralCount === 'number' ? raw.referralCount : 0,
+    referredByUid: raw.referredByUid ? String(raw.referredByUid) : undefined,
+    moodStatus: raw.moodStatus ? String(raw.moodStatus) : 'Free to Talk',
+    voiceIntroUrl: raw.voiceIntroUrl ? String(raw.voiceIntroUrl) : undefined,
+    dailyStreak: typeof raw.dailyStreak === 'number' ? raw.dailyStreak : 1,
     privacy: {
       profileVisibility: 'everyone',
       showOnlineStatus: true,
@@ -121,6 +131,12 @@ export function hydrateCall(raw: Record<string, unknown>): CallSession {
     status: (raw.status as CallSession['status']) || 'ringing',
     offer: raw.offer as CallSession['offer'],
     answer: raw.answer as CallSession['answer'],
+    callerCandidates: Array.isArray(raw.callerCandidates)
+      ? (raw.callerCandidates as RTCIceCandidateInit[])
+      : undefined,
+    calleeCandidates: Array.isArray(raw.calleeCandidates)
+      ? (raw.calleeCandidates as RTCIceCandidateInit[])
+      : undefined,
     durationSeconds: typeof raw.durationSeconds === 'number' ? raw.durationSeconds : undefined,
     createdAt: toTimestamp(typeof raw.createdAtMs === 'number' ? raw.createdAtMs : undefined),
     updatedAt: toTimestamp(typeof raw.updatedAtMs === 'number' ? raw.updatedAtMs : undefined),
@@ -394,6 +410,22 @@ export async function sendIceCandidateSignal(
   }).catch(() => {});
 }
 
+export async function fetchIceConfig(): Promise<{ iceServers: RTCIceServer[] }> {
+  return apiJson<{ iceServers: RTCIceServer[] }>('/api/calls/ice-config');
+}
+
+export async function fetchCallSession(callId: string): Promise<CallSession> {
+  const data = await apiJson<{ call: Record<string, unknown> }>(
+    `/api/calls/${encodeURIComponent(callId)}`
+  );
+  return hydrateCall(data.call);
+}
+
+export async function fetchStateLeaderboard(): Promise<StateLeaderboardEntry[]> {
+  const data = await apiJson<{ leaderboard: StateLeaderboardEntry[] }>('/api/leaderboard');
+  return Array.isArray(data.leaderboard) ? data.leaderboard : [];
+}
+
 export interface PaymentIntentPayload {
   planId: 'starter_20' | 'pro_50';
   amount: number;
@@ -618,4 +650,97 @@ export async function callAiAssistant(payload: {
   });
 }
 
+export async function fetchVisitorStats(uid: string): Promise<{
+  stats: VisitorStats;
+  notifications: LiveVisitorNotification[];
+}> {
+  return apiJson(`/api/visitors/stats?uid=${encodeURIComponent(uid)}`);
+}
 
+export async function confirmVisitorEntry(payload: {
+  uid: string;
+  gender: 'male' | 'female';
+  fullName?: string;
+  state?: string;
+  district?: string;
+  city?: string;
+  entrySessionId?: string;
+  referredByUid?: string;
+}): Promise<{
+  user: UserProfile;
+  stats: VisitorStats;
+  welcomeNotification: LiveVisitorNotification;
+  broadcastNotification: LiveVisitorNotification;
+  recentNotifications: LiveVisitorNotification[];
+}> {
+  const data = await apiJson<{
+    user: Record<string, unknown>;
+    stats: VisitorStats;
+    welcomeNotification: LiveVisitorNotification;
+    broadcastNotification: LiveVisitorNotification;
+    recentNotifications: LiveVisitorNotification[];
+  }>('/api/visitors/enter', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return {
+    ...data,
+    user: hydrateUser(data.user),
+  };
+}
+
+export async function quickConnectMatch(
+  uid: string,
+  mode: 'audio' | 'video' | 'chat',
+  region?: {
+    state?: string;
+    preferredGender?: 'any' | 'male' | 'female';
+  }
+): Promise<
+  | { status: 'matched'; peer: UserProfile; mode: 'audio' | 'video' | 'chat'; source?: string }
+  | { status: 'searching'; queueSize: number; onlineCount: number }
+> {
+  const data = await apiJson<Record<string, unknown>>('/api/match/quick', {
+    method: 'POST',
+    body: JSON.stringify({
+      uid,
+      mode,
+      state: region?.state && region.state !== 'All' ? region.state : undefined,
+      preferredGender: region?.preferredGender || 'any',
+    }),
+  });
+  if (data.status === 'matched' && data.peer && typeof data.peer === 'object') {
+    return {
+      status: 'matched',
+      peer: hydrateUser(data.peer as Record<string, unknown>),
+      mode: (data.mode as 'audio' | 'video' | 'chat') || mode,
+      source: typeof data.source === 'string' ? data.source : undefined,
+    };
+  }
+  return {
+    status: 'searching',
+    queueSize: typeof data.queueSize === 'number' ? data.queueSize : 1,
+    onlineCount: typeof data.onlineCount === 'number' ? data.onlineCount : 0,
+  };
+}
+
+export async function fetchLobbyMessages(): Promise<LobbyMessage[]> {
+  const data = await apiJson<{ messages: LobbyMessage[] }>('/api/lobby');
+  return Array.isArray(data.messages) ? data.messages : [];
+}
+
+export async function postLobbyMessage(payload: {
+  uid: string;
+  text: string;
+  replyTo?: { id: string; senderName: string; text: string };
+}): Promise<LobbyMessage> {
+  const data = await apiJson<{ message: LobbyMessage }>('/api/lobby', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  return data.message;
+}
+
+export async function fetchAndroidReadiness(): Promise<AndroidReadinessStatus> {
+  return apiJson<AndroidReadinessStatus>('/api/android/status');
+}

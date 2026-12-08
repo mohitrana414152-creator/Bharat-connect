@@ -1,10 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  Headphones,
   Maximize2,
   Mic,
   MicOff,
   Minimize2,
+  MonitorOff,
+  MonitorUp,
   Phone,
   PhoneOff,
   RefreshCw,
@@ -37,12 +40,20 @@ interface CallOverlayProps {
   onToggleMute: () => void;
   onToggleCamera: () => void;
   onToggleSpeaker: () => void;
+  onToggleScreenShare?: () => void;
+  onToggleAudioOnlyMode?: () => void;
   onSwitchCamera: () => void;
   onChangeVideoQuality?: (preset: VideoQualityPreset) => void;
   onSendReaction?: (emoji?: string, text?: string) => void;
 }
 
 const REACTION_EMOJIS = ['👍', '❤️', '😂', '👏', '🙏'];
+const ICEBREAKERS = [
+  'Aapke city ki sabse special jagah kaunsi hai?',
+  'Aaj ka din kaisa raha?',
+  'Favourite song ya movie kaunsi hai?',
+  'Chai ya Coffee — kya pasand hai?',
+];
 
 export const CallOverlay: React.FC<CallOverlayProps> = ({
   incomingCall,
@@ -56,6 +67,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   onToggleMute,
   onToggleCamera,
   onToggleSpeaker,
+  onToggleScreenShare,
+  onToggleAudioOnlyMode,
   onSwitchCamera,
   onChangeVideoQuality,
   onSendReaction,
@@ -71,23 +84,39 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
   const [showEffectsTray, setShowEffectsTray] = useState(false);
   const [audioEnergy, setAudioEnergy] = useState(0);
 
+  const supportsScreenShare =
+    typeof navigator !== 'undefined' && Boolean(navigator.mediaDevices?.getDisplayMedia);
+
   useEffect(() => {
+    if (!activeCall || activeCall.session.callType !== 'video' || activeCall.isAudioOnlyMode) {
+      return;
+    }
     const mainEl = swappedView ? localVideoRef.current : remoteVideoRef.current;
     const pipEl = swappedView ? remoteVideoRef.current : localVideoRef.current;
-    if (!activeCall || activeCall.session.callType !== 'video') return;
     if (mainEl) {
       mainEl.srcObject = swappedView ? localStream : remoteStream;
+      void mainEl.play().catch(() => {});
     }
     if (pipEl) {
       pipEl.srcObject = swappedView ? remoteStream : localStream;
+      void pipEl.play().catch(() => {});
     }
   }, [localStream, remoteStream, swappedView, activeCall]);
 
   useEffect(() => {
     if (remoteAudioRef.current && remoteStream) {
       remoteAudioRef.current.srcObject = remoteStream;
+      void remoteAudioRef.current.play().catch(() => {});
     }
-  }, [remoteStream, activeCall?.isSpeakerOn]);
+  }, [remoteStream, activeCall?.isSpeakerOn, activeCall?.isAudioOnlyMode]);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
 
   // Real microphone/remote stream voice energy meter for smooth waveform reaction
   useEffect(() => {
@@ -147,7 +176,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
 
   if (incomingCall && !activeCall) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4">
+      <div className="fixed inset-0 h-[100dvh] w-screen z-50 flex items-center justify-center bg-slate-950/90 backdrop-blur-md p-4">
         <motion.div
           initial={{ opacity: 0, scale: 0.94, y: 12 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -170,12 +199,12 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <Avatar name={incomingCall.callerName} photoURL={incomingCall.callerPhoto} size="xl" />
           </div>
           <p className="mt-5 text-xs font-medium tracking-wide text-orange-400">
-            Incoming {incomingCall.callType === 'video' ? 'HD Video Call' : 'Voice Call'}
+            {incomingCall.callType === 'video' ? 'Aapko HD Video Call aa rahi hai' : 'Aapko Voice Call aa rahi hai'}
           </p>
           <h2 className="mt-1 font-display text-2xl font-bold text-white">
             {incomingCall.callerName}
           </h2>
-          <p className="mt-1 text-sm text-slate-400">BharatConnect Encrypted WebRTC</p>
+          <p className="mt-1 text-sm text-slate-400">BharatConnect Private Call</p>
 
           <div className="mt-8 flex items-center justify-center gap-6">
             <motion.button
@@ -216,10 +245,11 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     activeCall.role === 'caller'
       ? activeCall.session.calleePhoto
       : activeCall.session.callerPhoto;
-  const isVideo = activeCall.session.callType === 'video';
+  const isVideo = activeCall.session.callType === 'video' && !activeCall.isAudioOnlyMode;
 
-  const statusText =
-    activeCall.connectionState === 'connected' || activeCall.durationSeconds > 0
+  const statusText = activeCall.isReconnecting
+    ? 'Reconnecting signal...'
+    : activeCall.connectionState === 'connected' || activeCall.durationSeconds > 0
       ? formatDuration(activeCall.durationSeconds)
       : activeCall.role === 'caller'
         ? 'Ringing...'
@@ -240,21 +270,24 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
     setQuickNote('');
   };
 
+  // Prevent dual-audio echo when video element already outputs audio
+  const muteHiddenRemoteAudio = !activeCall.isSpeakerOn || (isVideo && !swappedView);
+
   return (
     <div
       ref={containerRef}
-      className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-white select-none"
+      className="fixed inset-0 h-[100dvh] w-screen z-50 flex flex-col bg-slate-950 text-white select-none overflow-hidden"
     >
       <audio
         ref={remoteAudioRef}
         autoPlay
         playsInline
-        muted={!activeCall.isSpeakerOn}
+        muted={muteHiddenRemoteAudio}
         className="hidden"
       />
 
       {/* Top Header Bar */}
-      <div className="relative z-10 flex items-center justify-between gap-3 px-4 sm:px-5 py-3.5 bg-gradient-to-b from-black/75 to-transparent">
+      <div className="relative z-10 flex items-center justify-between gap-3 px-4 sm:px-5 pt-4 pb-3 bg-gradient-to-b from-black/80 to-transparent">
         <div className="flex items-center gap-3 min-w-0">
           <Avatar name={peerName} photoURL={peerPhoto} size="sm" />
           <div className="min-w-0">
@@ -262,7 +295,9 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             <div className="flex items-center gap-2 text-xs text-slate-300 font-mono tabular-nums">
               <span>{isVideo ? 'HD Video' : 'Voice'}</span>
               <span>·</span>
-              <span>{statusText}</span>
+              <span className={activeCall.isReconnecting ? 'text-amber-400 font-semibold' : ''}>
+                {statusText}
+              </span>
               <span>·</span>
               <span className="inline-flex items-center gap-1 text-emerald-400">
                 <Signal className="h-3 w-3" />
@@ -293,20 +328,44 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             </div>
           )}
 
-          {isVideo && (
+          {activeCall.session.callType === 'video' && onToggleAudioOnlyMode && (
             <button
-              onClick={toggleFullscreen}
-              className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 transition-colors"
-              aria-label="Toggle fullscreen"
+              type="button"
+              onClick={onToggleAudioOnlyMode}
+              className={`min-h-[40px] px-2.5 inline-flex items-center gap-1.5 rounded-xl text-xs font-semibold transition-colors ${
+                activeCall.isAudioOnlyMode
+                  ? 'bg-amber-500/90 text-slate-950'
+                  : 'bg-white/10 text-white hover:bg-white/20'
+              }`}
+              title="Switch to Voice-Only Saver mode on slow network"
             >
-              {isFullscreen ? <Minimize2 className="h-5 w-5" /> : <Maximize2 className="h-5 w-5" />}
+              <Headphones className="h-4 w-4" />
+              <span className="hidden sm:inline">
+                {activeCall.isAudioOnlyMode ? 'Voice Saver' : 'Voice Only'}
+              </span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={toggleFullscreen}
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 transition-colors"
+            aria-label="Toggle fullscreen"
+            title="Full Screen"
+          >
+            {isFullscreen ? <Minimize2 className="h-5 w-5" /> : <Maximize2 className="h-5 w-5" />}
+          </button>
         </div>
       </div>
 
       {/* Main Media Area */}
       <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+        {activeCall.isReconnecting && (
+          <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 rounded-xl bg-amber-500/90 text-slate-950 px-3.5 py-1.5 text-xs font-semibold shadow-lg">
+            Network weak hai — auto-reconnect ho raha hai...
+          </div>
+        )}
+
         {isVideo ? (
           <>
             <video
@@ -391,7 +450,9 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               ))}
             </div>
             <p className="mt-2 text-xs text-slate-400">
-              HD Echo & Noise Cancelling Active · {activeCall.connectionState}
+              {activeCall.isAudioOnlyMode
+                ? 'Audio Saver Mode Active · Clear Voice'
+                : `HD Echo & Noise Cancelling Active · ${activeCall.connectionState}`}
             </p>
           </div>
         )}
@@ -406,7 +467,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 exit={{ opacity: 0, y: -24, scale: 0.95 }}
                 transition={{ duration: 0.2 }}
-                className="inline-flex items-center gap-2 rounded-2xl bg-black/65 backdrop-blur-md border border-white/15 px-3.5 py-2 text-sm text-white shadow-lg"
+                className="inline-flex items-center gap-2 rounded-2xl bg-black/70 backdrop-blur-md border border-white/15 px-3.5 py-2 text-sm text-white shadow-lg"
               >
                 {ev.emoji && <span className="text-xl leading-none">{ev.emoji}</span>}
                 <span className="text-xs font-semibold text-[#F45B9A]">
@@ -419,7 +480,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
         </div>
       </div>
 
-      {/* Expandable Reactions & Quick Note Bar */}
+      {/* Expandable Reactions, Conversation Icebreakers & Quick Note Bar */}
       <AnimatePresence>
         {showEffectsTray && onSendReaction && (
           <motion.div
@@ -428,7 +489,7 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
             exit={{ opacity: 0, y: 12 }}
             className="relative z-10 mx-auto mb-2 w-full max-w-md px-4"
           >
-            <div className="rounded-2xl border border-white/15 bg-slate-900/90 backdrop-blur-md p-3 space-y-2.5 shadow-xl">
+            <div className="rounded-2xl border border-white/15 bg-slate-900/95 backdrop-blur-md p-3 space-y-2.5 shadow-xl">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   {REACTION_EMOJIS.map((emoji) => (
@@ -463,6 +524,19 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                 )}
               </div>
 
+              <div className="flex flex-wrap gap-1.5">
+                {ICEBREAKERS.map((prompt) => (
+                  <button
+                    key={prompt}
+                    type="button"
+                    onClick={() => onSendReaction('💬', prompt)}
+                    className="rounded-lg bg-white/10 hover:bg-white/20 px-2.5 py-1.5 text-[11px] text-slate-100 text-left transition-colors"
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+
               <form onSubmit={handleSendNote} className="flex items-center gap-2">
                 <input
                   type="text"
@@ -486,8 +560,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
       </AnimatePresence>
 
       {/* Call Controls Bar */}
-      <div className="relative z-10 pb-safe bg-gradient-to-t from-black/85 to-transparent px-4 py-5">
-        <div className="mx-auto flex max-w-md items-center justify-center gap-2.5 sm:gap-4">
+      <div className="relative z-10 pb-safe bg-gradient-to-t from-black/90 to-transparent px-4 py-5">
+        <div className="mx-auto flex max-w-lg flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
           <button
             onClick={onToggleMute}
             className={`flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-colors ${
@@ -527,8 +601,8 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
                   ? 'bg-[#6C4DFF] text-white'
                   : 'bg-white/15 text-white hover:bg-white/25'
               }`}
-              aria-label="Live call reactions & chat"
-              title="Live Reactions & Note"
+              aria-label="Icebreakers and reactions"
+              title="Icebreakers & Reactions"
             >
               <Sparkles className="h-5 w-5" />
             </button>
@@ -561,6 +635,26 @@ export const CallOverlay: React.FC<CallOverlayProps> = ({
               >
                 <RefreshCw className="h-5 w-5" />
               </button>
+
+              {supportsScreenShare && onToggleScreenShare && (
+                <button
+                  type="button"
+                  onClick={onToggleScreenShare}
+                  className={`flex h-13 w-13 sm:h-14 sm:w-14 items-center justify-center rounded-full transition-colors ${
+                    activeCall.isScreenSharing
+                      ? 'bg-[#3287FF] text-white'
+                      : 'bg-white/15 text-white hover:bg-white/25'
+                  }`}
+                  aria-label="Share screen"
+                  title={activeCall.isScreenSharing ? 'Stop Screen Share' : 'Share Screen'}
+                >
+                  {activeCall.isScreenSharing ? (
+                    <MonitorOff className="h-5 w-5" />
+                  ) : (
+                    <MonitorUp className="h-5 w-5" />
+                  )}
+                </button>
+              )}
             </>
           )}
 

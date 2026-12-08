@@ -1,6 +1,7 @@
 import React from 'react';
 import { motion } from 'motion/react';
 import {
+  Award,
   Ban,
   CheckCircle2,
   Flag,
@@ -11,6 +12,7 @@ import {
   UserCheck,
   UserPlus,
   Video,
+  Volume2,
   X,
 } from 'lucide-react';
 import { formatTimeAgo } from '../lib/validation';
@@ -101,9 +103,19 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
                 {targetUser.isVerified && (
                   <CheckCircle2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
                 )}
+                {(targetUser.referralCount ?? 0) >= 3 && (
+                  <span
+                    title="Circle Ambassador"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400 shrink-0"
+                  >
+                    <Award className="h-3.5 w-3.5" />
+                    Ambassador
+                  </span>
+                )}
               </div>
               <p className="text-sm text-slate-500 dark:text-slate-400">
                 {`@${targetUser.username}`}
+                {targetUser.moodStatus && ` · ${targetUser.moodStatus}`}
                 {showOnline && (
                   <>
                     {' · '}
@@ -131,11 +143,20 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
           </div>
 
           {canSeeDetails ? (
-            <div className="mt-5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4">
+            <div className="mt-5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-4 space-y-3">
               <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                 {targetUser.bio || 'No bio added yet.'}
               </p>
-              <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
+              {targetUser.voiceIntroUrl && (
+                <div className="space-y-1">
+                  <p className="text-[11px] font-semibold text-[#6C4DFF] dark:text-indigo-300 flex items-center gap-1.5">
+                    <Volume2 className="h-3.5 w-3.5" />
+                    <span>10-Second Voice Intro</span>
+                  </p>
+                  <audio controls src={targetUser.voiceIntroUrl} className="w-full h-9" />
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                 <span>{targetUser.ageVerified18Plus ? '18+ Verified' : 'Under 18'}</span>
                 {targetUser.gender && targetUser.gender !== 'prefer_not_to_say' && (
                   <span>· {targetUser.gender.replace('_', ' ')}</span>

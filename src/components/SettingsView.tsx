@@ -1,17 +1,24 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import {
+  Bell,
+  BellOff,
   Camera,
   Check,
-  Copy,
   Crown,
-  ExternalLink,
   FileText,
-  Globe,
   HelpCircle,
+  MapPin,
+  Mic,
   Moon,
   RefreshCw,
   Shield,
+  ShieldCheck,
+  Square,
   Sun,
+  Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -25,17 +32,41 @@ import {
 import { normalizeUsername } from '../lib/validation';
 import { FREE_CALL_LIMIT, uploadDirectMedia } from '../services/connectService';
 import type { AppView, GenderOption } from '../types';
+import {
+  getAllPermissionStates,
+  requestAllEasyPermissions,
+  requestSinglePermission,
+  type AllPermissionStates,
+  type BrowserPermissionKind,
+} from '../utils/permissions';
 import { Avatar } from './Avatar';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface SettingsViewProps {
   onNavigate: (view: AppView) => void;
   onOpenUpgrade: () => void;
+  notificationsEnabled?: boolean;
+  soundEnabled?: boolean;
+  onToggleNotifications?: (enabled: boolean) => void;
+  onToggleSound?: (enabled: boolean) => void;
+  onTestAlertSound?: () => void;
+  onReopenGenderGate?: () => void;
 }
 
 type InfoModalType = 'help' | 'terms' | 'privacy' | null;
 
-export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUpgrade }) => {
+const MOOD_OPTIONS = ['Free to Talk', 'Chai & Chat', 'Music & Fun', 'Study Circle'];
+
+export const SettingsView: React.FC<SettingsViewProps> = ({
+  onNavigate,
+  onOpenUpgrade,
+  notificationsEnabled = true,
+  soundEnabled = true,
+  onToggleNotifications,
+  onToggleSound,
+  onTestAlertSound,
+  onReopenGenderGate,
+}) => {
   const { profile, updateInstantProfile, logout } = useAuth();
   const { theme, setTheme } = useTheme();
 
@@ -55,20 +86,40 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
   const [interestsInput, setInterestsInput] = useState(
     (profile?.interests || ['Music', 'Cricket', 'Travel']).join(', ')
   );
+  const [moodStatus, setMoodStatus] = useState(profile?.moodStatus || 'Free to Talk');
+  const [voiceIntroUrl, setVoiceIntroUrl] = useState(profile?.voiceIntroUrl || '');
   const [hideLocationDiscovery, setHideLocationDiscovery] = useState(
     Boolean(profile?.hideLocationDiscovery)
   );
 
+  const [permStates, setPermStates] = useState<AllPermissionStates | null>(null);
+  const [busyPerm, setBusyPerm] = useState<BrowserPermissionKind | 'all' | null>(null);
+
+  const [recordingIntro, setRecordingIntro] = useState(false);
+  const [recordSeconds, setRecordSeconds] = useState(0);
+  const [uploadingVoice, setUploadingVoice] = useState(false);
+
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
-  const [copiedDomainUrl, setCopiedDomainUrl] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoModal, setInfoModal] = useState<InfoModalType>(null);
 
-  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
-
   const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordStreamRef = useRef<MediaStream | null>(null);
+  const recordTimerRef = useRef<number | null>(null);
+  const recordChunksRef = useRef<Blob[]>([]);
+
+  useEffect(() => {
+    void getAllPermissionStates().then(setPermStates);
+    return () => {
+      if (recordTimerRef.current) window.clearInterval(recordTimerRef.current);
+      if (recordStreamRef.current) {
+        recordStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
 
   const districtsForState = useMemo(() => {
     if (country !== 'India') return [];
@@ -93,6 +144,107 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
       setError(err instanceof Error ? err.message : 'Unable to upload avatar.');
     } finally {
       setUploadingPhoto(false);
+    }
+  };
+
+  const handleRequestPermission = async (kind: BrowserPermissionKind) => {
+    setBusyPerm(kind);
+    try {
+      const res = await requestSinglePermission(kind);
+      if (kind === 'notifications' && res.status === 'granted' && onToggleNotifications) {
+        onToggleNotifications(true);
+      }
+      if (res.detectedRegion && country === 'India') {
+        setStateName(res.detectedRegion.state);
+        setDistrict(res.detectedRegion.district);
+      }
+      setPermStates(await getAllPermissionStates());
+    } finally {
+      setBusyPerm(null);
+    }
+  };
+
+  const handleAllowAllPermissions = async () => {
+    setBusyPerm('all');
+    try {
+      const res = await requestAllEasyPermissions();
+      setPermStates(res.states);
+      if (res.states.notifications === 'granted' && onToggleNotifications) {
+        onToggleNotifications(true);
+      }
+      if (res.detectedRegion && country === 'India') {
+        setStateName(res.detectedRegion.state);
+        setDistrict(res.detectedRegion.district);
+      }
+    } finally {
+      setBusyPerm(null);
+    }
+  };
+
+  const stopVoiceIntroRecording = () => {
+    if (recordTimerRef.current) {
+      window.clearInterval(recordTimerRef.current);
+      recordTimerRef.current = null;
+    }
+    if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+      recorderRef.current.stop();
+    }
+    setRecordingIntro(false);
+  };
+
+  const startVoiceIntroRecording = async () => {
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      setError('Voice recording is not supported in this browser.');
+      return;
+    }
+    setError(null);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordStreamRef.current = stream;
+      recordChunksRef.current = [];
+      const recorder = new MediaRecorder(stream);
+      recorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data.size > 0) recordChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop());
+        recordStreamRef.current = null;
+        const blob = new Blob(recordChunksRef.current, { type: recorder.mimeType || 'audio/webm' });
+        if (blob.size < 400) return;
+        setUploadingVoice(true);
+        try {
+          const url = await uploadDirectMedia(
+            profile.uid,
+            blob,
+            `voice_intro_${Date.now()}.webm`
+          );
+          setVoiceIntroUrl(url);
+          await updateInstantProfile({ voiceIntroUrl: url });
+          setSavedBanner(true);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : 'Unable to upload voice intro.');
+        } finally {
+          setUploadingVoice(false);
+        }
+      };
+
+      recorder.start();
+      setRecordingIntro(true);
+      setRecordSeconds(0);
+      recordTimerRef.current = window.setInterval(() => {
+        setRecordSeconds((prev) => {
+          if (prev >= 9) {
+            stopVoiceIntroRecording();
+            return 10;
+          }
+          return prev + 1;
+        });
+      }, 1000);
+    } catch {
+      setError('Microphone access is needed to record your 10-second voice intro.');
     }
   };
 
@@ -121,6 +273,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
           .map((s) => s.trim())
           .filter(Boolean)
           .slice(0, 10),
+        moodStatus,
+        voiceIntroUrl,
         hideLocationDiscovery,
       });
       setSavedBanner(true);
@@ -136,10 +290,10 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
-            Profile, Circle & Plan
+            Profile, Permissions &amp; Plan Settings
           </h1>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">
-            Set whether you are Boy or Girl, choose your Indian State/District, and manage your plan.
+            Apni permissions aasani se allow karein, 10s Voice Intro record karein aur apni profile manage karein.
           </p>
         </div>
 
@@ -169,7 +323,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
       )}
 
       {/* Calling Plan Summary */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4">
+      <motion.section
+        initial={{ opacity: 0, y: 16 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4"
+      >
         <div className="space-y-1">
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
             Calling Plan Status
@@ -196,12 +356,128 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
             <span>Plans (₹20 / ₹50)</span>
           </button>
         )}
-      </section>
+      </motion.section>
+
+      {/* Unified Easy Browser Permissions Center */}
+      <motion.section
+        initial={{ opacity: 0, y: 16 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-emerald-500" />
+              <span>Easy Browser Permissions</span>
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+              Ek click mein Notifications, Location (State detect), Mic aur Camera enable karein.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            disabled={busyPerm !== null}
+            onClick={() => void handleAllowAllPermissions()}
+            className="min-h-[40px] rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#3287FF] px-4 py-2 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
+          >
+            {busyPerm === 'all' ? 'Requesting...' : '1-Tap Allow All'}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {[
+            {
+              key: 'notifications' as const,
+              title: 'Notifications',
+              desc: '1-hr & live alerts',
+              Icon: Bell,
+            },
+            {
+              key: 'location' as const,
+              title: 'Region Detect',
+              desc: 'Auto State/District',
+              Icon: MapPin,
+            },
+            {
+              key: 'microphone' as const,
+              title: 'Microphone',
+              desc: 'Clear HD voice',
+              Icon: Mic,
+            },
+            {
+              key: 'camera' as const,
+              title: 'Camera',
+              desc: 'HD video calls',
+              Icon: Camera,
+            },
+          ].map(({ key, title, desc, Icon }) => {
+            const status = permStates?.[key] || 'prompt';
+            const granted = status === 'granted';
+            const denied = status === 'denied';
+            return (
+              <div
+                key={key}
+                className="flex flex-col justify-between gap-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-[#F5F7FC] dark:bg-slate-950 p-3.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Icon
+                      className={`h-4 w-4 ${
+                        granted ? 'text-emerald-500' : denied ? 'text-red-500' : 'text-[#6C4DFF]'
+                      }`}
+                    />
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-white">{title}</p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">{desc}</p>
+                    </div>
+                  </div>
+                  <span
+                    className={`text-[10px] font-bold uppercase ${
+                      granted
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : denied
+                          ? 'text-red-500'
+                          : 'text-amber-600'
+                    }`}
+                  >
+                    {status}
+                  </span>
+                </div>
+
+                {granted ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    <Check className="h-3.5 w-3.5" />
+                    Allowed
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={busyPerm !== null}
+                    onClick={() => void handleRequestPermission(key)}
+                    className="min-h-[34px] w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    {busyPerm === key ? 'Opening...' : denied ? 'Retry Allow' : 'Allow'}
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </motion.section>
 
       <form onSubmit={handleSave} className="space-y-6">
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5">
+        <motion.section
+          initial={{ opacity: 0, y: 20 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 'some' }}
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
+        >
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
-            Edit Display Profile & Avatar
+            Edit Display Profile, Mood & Voice Intro
           </h2>
 
           <div className="flex flex-wrap items-center gap-4">
@@ -224,6 +500,73 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
                 {uploadingPhoto ? 'Uploading...' : 'Change Profile Picture'}
               </button>
               <p className="text-xs text-slate-500">Instant access mode · No login required</p>
+            </div>
+          </div>
+
+          {/* Live Availability Mood + 10-Second Voice Intro Recorder */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F5F7FC] dark:bg-slate-950 p-4">
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                Live Availability Mood
+              </p>
+              <div className="flex flex-wrap gap-1.5">
+                {MOOD_OPTIONS.map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMoodStatus(m)}
+                    className={`min-h-[34px] rounded-xl px-3 text-xs font-semibold transition-colors ${
+                      moodStatus === m
+                        ? 'bg-[#6C4DFF] text-white'
+                        : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                10-Second Voice Intro Greeting
+              </p>
+              <div className="flex flex-wrap items-center gap-2">
+                {recordingIntro ? (
+                  <button
+                    type="button"
+                    onClick={stopVoiceIntroRecording}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-red-600 px-3.5 text-xs font-semibold text-white"
+                  >
+                    <Square className="h-3.5 w-3.5" />
+                    <span>Stop ({recordSeconds}s / 10s)</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={uploadingVoice}
+                    onClick={() => void startVoiceIntroRecording()}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#3287FF] px-3.5 text-xs font-semibold text-white hover:opacity-95 disabled:opacity-60"
+                  >
+                    <Mic className="h-3.5 w-3.5" />
+                    <span>{uploadingVoice ? 'Saving...' : voiceIntroUrl ? 'Re-record Intro' : 'Record 10s Intro'}</span>
+                  </button>
+                )}
+
+                {voiceIntroUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setVoiceIntroUrl('')}
+                    className="min-h-[38px] inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 text-xs text-red-600 dark:text-red-400"
+                    title="Remove voice intro"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              {voiceIntroUrl && (
+                <audio controls src={voiceIntroUrl} className="w-full h-9 mt-1" />
+              )}
             </div>
           </div>
 
@@ -460,10 +803,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
             />
             <span>Hide my approximate distance in Nearby People discovery (State only)</span>
           </label>
-        </section>
+        </motion.section>
 
         {/* Theme & Appearance */}
-        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6">
+        <motion.section
+          initial={{ opacity: 0, y: 20 }}
+          whileInView={{ opacity: 1, y: 0 }}
+          viewport={{ once: true, amount: 'some' }}
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6"
+        >
           <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white mb-4">
             Appearance
           </h2>
@@ -493,7 +842,72 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
               Dark Mode
             </button>
           </div>
-        </section>
+        </motion.section>
+
+        {/* Live Visitor Alerts & Sound */}
+        {onToggleNotifications && (
+          <motion.section
+            initial={{ opacity: 0, y: 20 }}
+            whileInView={{ opacity: 1, y: 0 }}
+            viewport={{ once: true, amount: 'some' }}
+            transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+          >
+            <div>
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
+                Visitor Alerts, Exit Reminders &amp; Sound
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                Naye visitor aane par, message aane par, bahar jaane par aur har 1 ghante baad sound ke saath alert paayein.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onToggleNotifications(!notificationsEnabled)}
+                className={`min-h-[42px] inline-flex items-center gap-2 rounded-xl px-4 py-2 text-xs font-semibold transition-colors ${
+                  notificationsEnabled
+                    ? 'bg-[#6C4DFF] text-white'
+                    : 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                }`}
+              >
+                {notificationsEnabled ? <Bell className="h-4 w-4" /> : <BellOff className="h-4 w-4" />}
+                <span>{notificationsEnabled ? 'Live Alerts ON' : 'Live Alerts OFF'}</span>
+              </button>
+
+              {onToggleSound && (
+                <button
+                  type="button"
+                  onClick={() => onToggleSound(!soundEnabled)}
+                  className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-700 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
+                >
+                  {soundEnabled ? <Volume2 className="h-4 w-4 text-emerald-600" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
+                  <span>{soundEnabled ? 'Alert Sound ON' : 'Alert Sound Muted'}</span>
+                </button>
+              )}
+
+              {onTestAlertSound && (
+                <button
+                  type="button"
+                  onClick={onTestAlertSound}
+                  className="min-h-[42px] rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                >
+                  Test Sound &amp; Alert
+                </button>
+              )}
+
+              {onReopenGenderGate && (
+                <button
+                  type="button"
+                  onClick={onReopenGenderGate}
+                  className="min-h-[42px] rounded-xl border border-indigo-200 dark:border-indigo-800 bg-indigo-50 dark:bg-indigo-950/40 px-4 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300"
+                >
+                  Boy / Girl Entry Screen
+                </button>
+              )}
+            </div>
+          </motion.section>
+        )}
 
         <div className="flex items-center justify-end">
           <button
@@ -506,75 +920,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
         </div>
       </form>
 
-      {/* Custom Domain & Standalone Hosting */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white flex items-center gap-2">
-              <Globe className="h-4 w-4 text-indigo-700 dark:text-indigo-400" />
-              Custom Domain & Standalone Hosting
-            </h2>
-            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-              Launch BharatConnect outside AI Studio on your own `.in` / `.com` domain or free Chrome subdomain.
-            </p>
-          </div>
-          {currentOrigin && (
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard?.writeText(currentOrigin);
-                  setCopiedDomainUrl(true);
-                  window.setTimeout(() => setCopiedDomainUrl(false), 2000);
-                }}
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800"
-              >
-                {copiedDomainUrl ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                <span>{copiedDomainUrl ? 'Copied' : 'Copy Current URL'}</span>
-              </button>
-              <a
-                href={`${currentOrigin}/`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-indigo-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-800"
-              >
-                <span>Open Standalone</span>
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            </div>
-          )}
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-1.5">
-            <p className="font-semibold text-slate-900 dark:text-white">1. Free Hosting Ready</p>
-            <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-              Push this repo to GitHub and deploy directly on <strong>Render</strong> (using <code>render.yaml</code>), <strong>Railway</strong>, or <strong>Google Cloud Run</strong> (using <code>Dockerfile</code>) — free HTTPS URL included.
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-1.5">
-            <p className="font-semibold text-slate-900 dark:text-white">2. Connect Custom Domain</p>
-            <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-              Buy a domain (Cloudflare Registrar, Namecheap, GoDaddy) and add your host&apos;s <code>CNAME</code> or <code>A</code> DNS record in Cloudflare / DNS settings with automatic SSL.
-            </p>
-          </div>
-
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 space-y-1.5">
-            <p className="font-semibold text-slate-900 dark:text-white">3. Automatic SEO & Previews</p>
-            <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-              Set <code>PUBLIC_SITE_URL=https://yourdomain.com</code> in host env vars — canonical tags, WhatsApp previews, <code>sitemap.xml</code>, and <code>llms.txt</code> auto-update.
-            </p>
-          </div>
-        </div>
-      </section>
-
       {/* Support & Legal */}
-      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+      <motion.section
+        initial={{ opacity: 0, y: 20 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+      >
         <h2 className="font-display text-base font-semibold text-slate-900 dark:text-white">
           Support & Privacy
         </h2>
@@ -611,7 +964,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ onNavigate, onOpenUp
         <p className="pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
           BharatConnect · Connect India. Connect the World. · Founded by Rohit Rana
         </p>
-      </section>
+      </motion.section>
 
       {infoModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4">

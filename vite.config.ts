@@ -16,16 +16,26 @@ export default defineConfig(() => {
         manifest: {
           id: '/',
           name: 'BharatConnect',
-          short_name: 'BharatConnect',
+          short_name: 'BharatConn',
           description: 'Connect India. Connect the World. Live voice, HD video, real-time chat, debates, communities, and more.',
           theme_color: '#6C4DFF',
           background_color: '#F5F7FC',
           display: 'standalone',
+          display_override: ['standalone', 'minimal-ui'],
           orientation: 'portrait-primary',
           prefer_related_applications: false,
           categories: ['social', 'communication'],
           start_url: '/',
           scope: '/',
+          share_target: {
+            action: '/?tab=home',
+            method: 'GET',
+            params: {
+              title: 'title',
+              text: 'text',
+              url: 'url',
+            },
+          },
           shortcuts: [
             {
               name: 'Live Voice & Video Match',
@@ -68,6 +78,14 @@ export default defineConfig(() => {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/\.well-known\//,
+            /^\/sitemap\.xml$/,
+            /^\/robots\.txt$/,
+            /^\/llms\.txt$/,
+            /^\/opensearch\.xml$/,
+          ],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
@@ -125,6 +143,27 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+      },
+    },
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id: string) {
+            if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
+              return 'vendor-react';
+            }
+            if (id.includes('node_modules/motion')) {
+              return 'vendor-motion';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('node_modules/@googlemaps/js-api-loader')) {
+              return 'vendor-maps';
+            }
+            return undefined;
+          },
+        },
       },
     },
     server: {

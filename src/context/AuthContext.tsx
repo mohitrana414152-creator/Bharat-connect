@@ -38,6 +38,42 @@ function readStoredGuestProfile(): Partial<UserProfile> | null {
   }
 }
 
+function hydrateOptimisticProfile(stored: Partial<UserProfile>): UserProfile {
+  const num = stored.connectNumber || `70${Math.floor(10000000 + Math.random() * 89999999)}`;
+  const username = stored.username || `bc_${num.slice(-6)}`;
+  return {
+    uid: stored.uid || `bc_${Math.random().toString(36).slice(2, 10)}`,
+    connectNumber: num,
+    callsUsed: stored.callsUsed ?? 0,
+    planTier: stored.planTier === 'pro' ? 'pro' : 'free',
+    planExpiresAt: stored.planExpiresAt,
+    fullName: stored.fullName || `Member ${num.slice(-4)}`,
+    username,
+    usernameLower: username.toLowerCase(),
+    photoURL: stored.photoURL || '',
+    ageVerified18Plus: true,
+    gender: stored.gender || 'prefer_not_to_say',
+    country: stored.country || 'India',
+    state: stored.state || 'Maharashtra',
+    district: stored.district || 'Mumbai Suburban',
+    city: stored.city || 'Mumbai',
+    language: stored.language || 'Hindi',
+    bio: stored.bio || 'Available for instant voice, video, and chat on BharatConnect.',
+    age: stored.age ?? 24,
+    interests: stored.interests ?? ['Music', 'Cricket', 'Travel'],
+    education: stored.education || 'Graduate',
+    profession: stored.profession || 'Member',
+    lookingForMarriage: Boolean(stored.lookingForMarriage),
+    hideLocationDiscovery: Boolean(stored.hideLocationDiscovery),
+    moodStatus: stored.moodStatus || 'Free to Talk',
+    voiceIntroUrl: stored.voiceIntroUrl,
+    dailyStreak: stored.dailyStreak ?? 1,
+    isOnline: true,
+    isVerified: false,
+    accountStatus: 'active',
+  };
+}
+
 function saveStoredGuestProfile(profile: UserProfile): void {
   try {
     window.localStorage.setItem(
@@ -61,8 +97,12 @@ function saveStoredGuestProfile(profile: UserProfile): void {
         profession: profile.profession || 'Member',
         lookingForMarriage: Boolean(profile.lookingForMarriage),
         hideLocationDiscovery: Boolean(profile.hideLocationDiscovery),
+        moodStatus: profile.moodStatus || 'Free to Talk',
+        voiceIntroUrl: profile.voiceIntroUrl,
+        dailyStreak: profile.dailyStreak ?? 1,
         callsUsed: profile.callsUsed ?? 0,
         planTier: profile.planTier ?? 'free',
+        planExpiresAt: profile.planExpiresAt,
       })
     );
   } catch {
@@ -71,8 +111,11 @@ function saveStoredGuestProfile(profile: UserProfile): void {
 }
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [loading, setLoading] = useState(true);
+  const initialStored = typeof window !== 'undefined' ? readStoredGuestProfile() : null;
+  const [profile, setProfile] = useState<UserProfile | null>(() =>
+    initialStored ? hydrateOptimisticProfile(initialStored) : null
+  );
+  const [loading, setLoading] = useState<boolean>(() => !initialStored);
   const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -86,34 +129,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         saveStoredGuestProfile(synced);
       } catch {
         if (!active) return;
-        const fallbackUid =
-          stored?.uid || `bc_${Math.random().toString(36).slice(2, 10)}`;
-        const fallbackNum =
-          stored?.connectNumber ||
-          `70${Math.floor(10000000 + Math.random() * 89999999)}`;
-        const fallbackProfile: UserProfile = {
-          uid: fallbackUid,
-          connectNumber: fallbackNum,
-          callsUsed: stored?.callsUsed ?? 0,
-          planTier: stored?.planTier ?? 'free',
-          fullName: stored?.fullName || `Member ${fallbackNum.slice(-4)}`,
-          username: stored?.username || `bc_${fallbackNum.slice(-6)}`,
-          usernameLower: (stored?.username || `bc_${fallbackNum.slice(-6)}`).toLowerCase(),
-          photoURL: stored?.photoURL || '',
-          ageVerified18Plus: true,
-          gender: stored?.gender || 'prefer_not_to_say',
-          country: stored?.country || 'India',
-          state: stored?.state || 'Maharashtra',
-          district: stored?.district || 'Mumbai Suburban',
-          city: stored?.city || 'Mumbai',
-          language: stored?.language || 'Hindi',
-          bio: stored?.bio || 'Available for instant voice, video, and chat on BharatConnect.',
-          isOnline: true,
-          isVerified: false,
-          accountStatus: 'active',
-        };
-        setProfile(fallbackProfile);
-        saveStoredGuestProfile(fallbackProfile);
+        if (stored) {
+          const optimistic = hydrateOptimisticProfile(stored);
+          setProfile(optimistic);
+          saveStoredGuestProfile(optimistic);
+        } else {
+          const fallbackProfile = hydrateOptimisticProfile({});
+          setProfile(fallbackProfile);
+          saveStoredGuestProfile(fallbackProfile);
+        }
       } finally {
         if (active) setLoading(false);
       }
@@ -141,6 +165,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const resetInstantSession = async () => {
     try {
       window.localStorage.removeItem(GUEST_STORAGE_KEY);
+      window.localStorage.removeItem('bc_entry_confirmed_v2');
+      window.sessionStorage.removeItem('bc_tab_announced_v1');
     } catch {
       // Ignore
     }

@@ -1,15 +1,21 @@
-import React, { useMemo, useState } from 'react';
-import { AnimatePresence, motion } from 'motion/react';
+import React, { useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, useScroll, useTransform } from 'motion/react';
 import {
   ArrowRight,
+  Bell,
+  BellOff,
   Check,
   Compass,
   Crown,
+  Eye,
+  Flame,
   Gamepad2,
   Heart,
   History,
   Link2,
   MapPin,
+  Megaphone,
+  MessageCircle,
   MessageSquare,
   Newspaper,
   Phone,
@@ -21,7 +27,9 @@ import {
   User,
   Users,
   Video,
+  Volume2,
   X,
+  Zap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { ALL_INDIAN_STATES, INDIAN_STATES_AND_UTS } from '../data/indiaLocations';
@@ -32,10 +40,14 @@ import type {
   CallType,
   Conversation,
   GenderOption,
+  LobbyMessage,
+  StateLeaderboardEntry,
   UserProfile,
+  VisitorStats,
 } from '../types';
 import { Avatar } from './Avatar';
 import { BharatConnectLogo } from './BharatConnectLogo';
+import { PublicLobbyPanel } from './PublicLobbyPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface HomeViewProps {
@@ -64,7 +76,20 @@ interface HomeViewProps {
   onInspectProfile: (user: UserProfile) => void;
   onOpenUpgrade: () => void;
   onOpenShare?: () => void;
+  onQuickConnect?: (
+    mode: 'audio' | 'video' | 'chat',
+    region?: { state?: string; preferredGender?: 'any' | 'male' | 'female' }
+  ) => void;
+  lobbyMessages?: LobbyMessage[];
+  onLobbyMessagePosted?: (msg: LobbyMessage) => void;
+  visitorStats?: VisitorStats;
+  leaderboard?: StateLeaderboardEntry[];
+  unreadNotifCount?: number;
+  notificationsEnabled?: boolean;
+  onToggleNotifications?: (enabled: boolean) => void;
 }
+
+const QUICK_MOODS = ['Free to Talk', 'Chai & Chat', 'Music & Fun', 'Study Circle'];
 
 const QUICK_CIRCLES: { label: string; state: string; district: string }[] = [
   { label: 'All India', state: 'All', district: 'All' },
@@ -90,6 +115,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onStartCall,
   onInspectProfile,
   onOpenShare,
+  onQuickConnect,
+  lobbyMessages = [],
+  onLobbyMessagePosted,
+  visitorStats,
+  leaderboard = [],
+  unreadNotifCount = 0,
+  notificationsEnabled = true,
+  onToggleNotifications,
 }) => {
   const { updateInstantProfile } = useAuth();
   const [selectedState, setSelectedState] = useState('All');
@@ -99,6 +132,15 @@ export const HomeView: React.FC<HomeViewProps> = ({
     currentUser.gender === 'female' ? 'female' : 'male'
   );
   const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedPromoLink, setCopiedPromoLink] = useState(false);
+
+  const heroStageRef = useRef<HTMLDivElement | null>(null);
+  const { scrollYProgress: heroScrollProgress } = useScroll({
+    target: heroStageRef,
+    offset: ['start end', 'end start'],
+  });
+  const heroBgY = useTransform(heroScrollProgress, [0, 1], [-16, 22]);
+  const heroOverlayY = useTransform(heroScrollProgress, [0, 1], [6, -10]);
 
   const districtsForSelectedState = useMemo(() => {
     if (selectedState === 'All') return [];
@@ -141,11 +183,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   const handleCopyInviteLink = async () => {
-    const url = `${window.location.origin}/`;
+    const url = `${window.location.origin}/?ref=${encodeURIComponent(currentUser.uid)}`;
     try {
       await navigator.clipboard.writeText(url);
       setCopiedLink(true);
       window.setTimeout(() => setCopiedLink(false), 2500);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const handleCopyPromoQuickLink = async () => {
+    const url = `${window.location.origin}/?ref=${encodeURIComponent(currentUser.uid)}`;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedPromoLink(true);
+      window.setTimeout(() => setCopiedPromoLink(false), 2200);
     } catch {
       // Ignore
     }
@@ -235,22 +288,224 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 Connect India. Connect the World.
               </p>
               <h1 className="font-display text-xl sm:text-2xl font-bold text-[#10152F] dark:text-white [text-wrap:balance]">
-                Welcome to BharatConnect
+                BharatConnect mein Swagat Hai
               </h1>
             </div>
           </div>
 
-          <motion.button
+          <div className="flex flex-wrap items-center gap-2">
+            {onQuickConnect && (
+              <>
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
+                  onClick={() =>
+                    onQuickConnect('audio', {
+                      state: selectedState !== 'All' ? selectedState : undefined,
+                      preferredGender,
+                    })
+                  }
+                  className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-emerald-700 whitespace-nowrap"
+                >
+                  <Phone className="h-4 w-4 shrink-0" />
+                  <span>1-Tap Voice Match</span>
+                </motion.button>
+
+                <motion.button
+                  type="button"
+                  whileHover={{ scale: 1.02 }}
+                  whileTap={{ scale: 0.97 }}
+                  onClick={() =>
+                    onQuickConnect('chat', {
+                      state: selectedState !== 'All' ? selectedState : undefined,
+                      preferredGender,
+                    })
+                  }
+                  className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#F45B9A] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-95 whitespace-nowrap"
+                >
+                  <Zap className="h-4 w-4 shrink-0" />
+                  <span>Quick Chat</span>
+                </motion.button>
+              </>
+            )}
+
+            <a
+              href={`https://wa.me/?text=${encodeURIComponent(
+                `Namaste! Main abhi BharatConnect par live hoon — seedhe voice call, video call aur live chat ke liye join karein: ${
+                  typeof window !== 'undefined'
+                    ? `${window.location.origin}/?ref=${encodeURIComponent(currentUser.uid)}`
+                    : '/'
+                }`
+              )}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 transition-colors whitespace-nowrap"
+            >
+              <MessageCircle className="h-4 w-4 shrink-0" />
+              <span>WhatsApp Invite</span>
+            </a>
+
+            <motion.button
+              type="button"
+              whileHover={{ scale: 1.02 }}
+              whileTap={{ scale: 0.97 }}
+              onClick={() => onNavigate('assistant')}
+              className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#3287FF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-95 whitespace-nowrap"
+            >
+              <Sparkles className="h-4 w-4 shrink-0" />
+              <span>AI Smart Finder</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </motion.button>
+          </div>
+        </div>
+
+        {/* Live Visitor Counter & Notification Status Bar */}
+        {visitorStats && (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200/80 dark:border-slate-800 bg-[#F5F7FC] dark:bg-slate-950/80 px-4 py-3">
+              <div className="flex flex-wrap items-center gap-3 sm:gap-5 text-xs">
+                <div className="inline-flex items-center gap-1.5 font-semibold text-[#10152F] dark:text-white tabular-nums">
+                  <Eye className="h-4 w-4 text-[#6C4DFF]" />
+                  <span>Kul Visits:</span>
+                  <span className="font-mono text-sm font-bold text-[#6C4DFF] dark:text-indigo-300">
+                    {visitorStats.totalVisits}
+                  </span>
+                </div>
+
+                <div className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                  <span>{visitorStats.activeVisitors} Abhi Live</span>
+                </div>
+
+                <div className="text-slate-600 dark:text-slate-400 font-medium tabular-nums">
+                  <span className="text-[#3287FF] font-semibold">{visitorStats.onlineBoys} Boys</span>
+                  {' · '}
+                  <span className="text-[#F45B9A] font-semibold">{visitorStats.onlineGirls} Girls</span>
+                  {' online'}
+                </div>
+
+                <div className="inline-flex items-center gap-1 font-semibold text-amber-600 dark:text-amber-400 tabular-nums">
+                  <Flame className="h-3.5 w-3.5" />
+                  <span>{currentUser.dailyStreak ?? 1} Din Streak</span>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {onToggleNotifications && (
+                  <button
+                    type="button"
+                    onClick={() => onToggleNotifications(!notificationsEnabled)}
+                    className={`min-h-[34px] inline-flex items-center gap-1.5 rounded-xl px-3 py-1 text-xs font-semibold transition-colors whitespace-nowrap ${
+                      notificationsEnabled
+                        ? 'bg-emerald-600 text-white'
+                        : 'border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    {notificationsEnabled ? (
+                      <Bell className="h-3.5 w-3.5" />
+                    ) : (
+                      <BellOff className="h-3.5 w-3.5" />
+                    )}
+                    <span>{notificationsEnabled ? 'Alerts ON' : 'Alerts OFF'}</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => onNavigate('notifications')}
+                  className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-[#6C4DFF]/30 bg-white dark:bg-[#10152F] px-3 py-1 text-xs font-semibold text-[#6C4DFF] dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                >
+                  <Bell className="h-3.5 w-3.5" />
+                  <span>Alerts</span>
+                  {unreadNotifCount > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#F45B9A] px-1 text-[10px] font-mono font-bold text-white tabular-nums">
+                      {unreadNotifCount}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Inline Live Availability Mood Selector */}
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-slate-500 dark:text-slate-400 font-medium mr-1">
+                  Aapka Mood:
+                </span>
+                {QUICK_MOODS.map((mood) => {
+                  const active = (currentUser.moodStatus || 'Free to Talk') === mood;
+                  return (
+                    <button
+                      key={mood}
+                      type="button"
+                      onClick={() => void updateInstantProfile({ moodStatus: mood }).catch(() => {})}
+                      className={`min-h-[30px] rounded-lg px-2.5 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-[#6C4DFF] text-white'
+                          : 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {mood}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Compact Front-Row Promote & Earn Strip */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-300/70 dark:border-amber-500/35 bg-gradient-to-r from-amber-50 via-pink-50/70 to-indigo-50 dark:from-amber-950/35 dark:via-pink-950/25 dark:to-indigo-950/35 px-3.5 py-2.5">
+          <button
             type="button"
-            whileHover={{ scale: 1.02 }}
-            whileTap={{ scale: 0.97 }}
-            onClick={() => onNavigate('assistant')}
-            className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#3287FF] px-4 py-2 text-xs font-semibold text-white shadow-sm transition-opacity hover:opacity-95 whitespace-nowrap"
+            onClick={() => onNavigate('promote')}
+            className="flex items-center gap-2.5 text-left min-w-0 flex-1 group"
           >
-            <Sparkles className="h-4 w-4 shrink-0" />
-            <span>AI Smart Finder</span>
-            <ArrowRight className="h-3.5 w-3.5 shrink-0" />
-          </motion.button>
+            <span className="h-8 w-8 rounded-xl bg-gradient-to-br from-amber-500 to-[#F45B9A] text-white flex items-center justify-center shrink-0 shadow-sm">
+              <Megaphone className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-bold text-[#10152F] dark:text-white flex items-center gap-1.5 flex-wrap">
+                <span>Promote &amp; Earn ₹50–₹500</span>
+                <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md bg-emerald-600 text-white">
+                  Live
+                </span>
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                Story, Reel ya WhatsApp Status daalein aur direct UPI cash reward payein
+              </p>
+            </div>
+          </button>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleCopyPromoQuickLink()}
+              className="min-h-[34px] inline-flex items-center gap-1.5 rounded-xl border border-slate-300/90 dark:border-slate-700 bg-white dark:bg-[#10152F] px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:border-[#6C4DFF] transition-colors whitespace-nowrap"
+            >
+              {copiedPromoLink ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>Link Copied</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5 text-[#6C4DFF]" />
+                  <span>Copy Link</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onNavigate('promote')}
+              className="min-h-[34px] inline-flex items-center gap-1 rounded-xl bg-gradient-to-r from-[#6C4DFF] to-[#F45B9A] px-3 py-1 text-[11px] font-semibold text-white shadow-sm hover:opacity-95 transition-opacity whitespace-nowrap"
+            >
+              <span>Promote Karein</span>
+              <ArrowRight className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2.5">
@@ -295,17 +550,18 @@ export const HomeView: React.FC<HomeViewProps> = ({
           transition={{ duration: 0.35, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
           className="lg:col-span-7 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] overflow-hidden"
         >
-          {/* Animated Motion Stage Header */}
-          <div className="relative h-48 sm:h-56 overflow-hidden bg-[#10152F]">
-            {/* Background scenic layer with smooth subtle Ken Burns video pan */}
+          {/* Animated Scroll-Parallax Motion Stage Header */}
+          <div ref={heroStageRef} className="relative h-48 sm:h-56 overflow-hidden bg-[#10152F]">
+            {/* Background scenic layer with smooth Ken Burns + scroll-driven vertical parallax */}
             <motion.img
-              initial={{ scale: 1.08, x: -6 }}
-              animate={{ scale: [1.08, 1.01, 1.06], x: [-6, 6, -6] }}
+              style={{ y: heroBgY }}
+              initial={{ scale: 1.12, x: -6 }}
+              animate={{ scale: [1.12, 1.05, 1.1], x: [-6, 6, -6] }}
               transition={{ duration: 18, repeat: Infinity, ease: 'easeInOut' }}
               src="/src/assets/images/connect_banner_india_1795959721908.jpg"
               alt="BharatConnect live voice and video across India"
               referrerPolicy="no-referrer"
-              className="h-full w-full object-cover opacity-55"
+              className="h-[115%] -top-[7%] relative w-full object-cover opacity-55 will-change-transform"
             />
 
             {/* Fluid GPU Aurora Light Sweeps */}
@@ -349,7 +605,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
             <div className="absolute inset-0 bg-gradient-to-t from-[#10152F] via-[#10152F]/55 to-transparent" />
 
-            <div className="absolute inset-0 flex flex-col justify-between p-5 sm:p-6 text-white">
+            <motion.div
+              style={{ y: heroOverlayY }}
+              className="absolute inset-0 flex flex-col justify-between p-5 sm:p-6 text-white"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="inline-flex items-center gap-2 rounded-xl bg-white/15 backdrop-blur-md px-3 py-1.5 text-xs font-medium text-white">
                   <MapPin className="h-3.5 w-3.5 text-[#3287FF] shrink-0" />
@@ -389,13 +648,13 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
               <div>
                 <h2 className="font-display text-2xl sm:text-3xl font-bold [text-wrap:balance]">
-                  Instant Live Match & Call
+                  Abhi Live Match &amp; Call Karein
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-indigo-100 max-w-xl">
-                  Pick Boy or Girl, choose any Indian state or district, and start voice, HD video, or live chat in one tap.
+                  Boy ya Girl chunein, koi bhi Indian State ya District select karein aur 1 tap mein Voice, HD Video ya Live Chat shuru karein.
                 </p>
               </div>
-            </div>
+            </motion.div>
           </div>
 
           {/* Animated Radar + Boy/Girl Selector + State/District Controls */}
@@ -534,17 +793,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   >
                     <div>
                       <h3 className="font-display text-lg font-bold text-[#10152F] dark:text-white">
-                        Choose Boy / Girl & Indian State
+                        Boy / Girl aur Apna State Chunein
                       </h3>
                       <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                        Your Circle: <strong>{currentUser.district}, {currentUser.state}</strong>
+                        Aapka Circle: <strong>{currentUser.district}, {currentUser.state}</strong>
                         {' · '}
                         <button
                           type="button"
                           onClick={() => onNavigate('settings')}
                           className="text-[#6C4DFF] dark:text-indigo-300 underline font-semibold"
                         >
-                          Edit Profile
+                          Profile Edit Karein
                         </button>
                       </p>
                     </div>
@@ -725,21 +984,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
         </motion.section>
 
         {/* RIGHT COLUMN: Payment QR Plan Card + Online People + Recent Chats */}
-        <motion.div
-          initial={{ opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.35, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-5 space-y-5"
-        >
+        <div className="lg:col-span-5 space-y-5">
           {/* Free Call Limit + Direct Payment QR Preview */}
-          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-4">
+          <motion.section
+            initial={{ opacity: 0, y: 22, scale: 0.985 }}
+            whileInView={{ opacity: 1, y: 0, scale: 1 }}
+            viewport={{ once: true, amount: 'some' }}
+            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-4"
+          >
             <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                  Calling Quota & Pro Plan
+                  Calling Quota &amp; Pro Plan
                 </p>
                 <h2 className="font-display text-lg font-bold text-[#10152F] dark:text-white tabular-nums">
-                  {isPro ? 'Pro Unlimited Active' : `${callsLeft} of ${FREE_CALL_LIMIT} Free Calls Left`}
+                  {isPro ? 'Pro Unlimited Active Hai' : `${callsLeft} of ${FREE_CALL_LIMIT} Free Calls Baki Hain`}
                 </h2>
               </div>
               <span
@@ -781,10 +1041,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
               </div>
               <div className="min-w-0 flex-1 space-y-2">
                 <p className="text-xs font-semibold text-[#10152F] dark:text-white">
-                  {isPro ? 'Unlimited Calling Unlocked' : 'Only ₹20 (7 Days) & ₹50 (30 Days)'}
+                  {isPro ? 'Unlimited Calling Chalu Hai' : 'Sirf ₹20 (7 Din) aur ₹50 (30 Din)'}
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Direct PhonePe, GPay, Paytm jump + QR.
+                  Direct PhonePe, GPay, Paytm ya QR se turant unlock karein.
                 </p>
                 <button
                   type="button"
@@ -792,7 +1052,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   className="min-h-[38px] inline-flex items-center gap-1.5 rounded-xl bg-[#6C4DFF] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#5938EE] transition-colors"
                 >
                   <QrCode className="h-3.5 w-3.5 shrink-0" />
-                  <span>{isPro ? 'Usage & Plan Details' : 'Pay & Upgrade (₹20 / ₹50)'}</span>
+                  <span>{isPro ? 'Plan Details Dekhein' : 'Pay & Upgrade (₹20 / ₹50)'}</span>
                 </button>
               </div>
             </div>
@@ -815,10 +1075,16 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 <span>Recent Calls</span>
               </button>
             </div>
-          </section>
+          </motion.section>
 
           {/* Live Online Users */}
-          <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-4">
+          <motion.section
+            initial={{ opacity: 0, y: 22, scale: 0.985 }}
+            whileInView={{ opacity: 1, y: 0, scale: 1 }}
+            viewport={{ once: true, amount: 'some' }}
+            transition={{ duration: 0.45, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+            className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-4"
+          >
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-base font-semibold text-[#10152F] dark:text-white truncate">
                 {selectedState === 'All'
@@ -847,9 +1113,10 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 {onlineUsers.slice(0, 5).map((user, idx) => (
                   <motion.div
                     key={user.uid}
-                    initial={{ opacity: 0, x: -8 }}
-                    animate={{ opacity: 1, x: 0 }}
-                    transition={{ delay: idx * 0.04, duration: 0.2 }}
+                    initial={{ opacity: 0, x: -10 }}
+                    whileInView={{ opacity: 1, x: 0 }}
+                    viewport={{ once: true, amount: 'some' }}
+                    transition={{ delay: idx * 0.05, duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
                     className="flex items-center justify-between gap-3 py-2.5"
                   >
                     <button
@@ -865,13 +1132,20 @@ export const HomeView: React.FC<HomeViewProps> = ({
                         showOnline
                       />
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-[#10152F] dark:text-white truncate">
-                          {user.fullName}
+                        <p className="text-sm font-semibold text-[#10152F] dark:text-white truncate flex items-center gap-1.5">
+                          <span className="truncate">{user.fullName}</span>
+                          {user.voiceIntroUrl && (
+                            <Volume2
+                              aria-label="Has 10s voice intro"
+                              className="h-3.5 w-3.5 text-[#6C4DFF] shrink-0"
+                            />
+                          )}
                         </p>
                         <p className="text-[11px] text-slate-500 truncate">
                           {user.gender === 'female' ? 'Girl' : user.gender === 'male' ? 'Boy' : 'Member'}
                           {' · '}
                           {user.city}, {user.state}
+                          {user.moodStatus ? ` · ${user.moodStatus}` : ''}
                         </p>
                       </div>
                     </button>
@@ -906,11 +1180,17 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 ))}
               </div>
             )}
-          </section>
+          </motion.section>
 
           {/* Recent Chats Quick Strip */}
           {conversations.length > 0 && (
-            <section className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-3">
+            <motion.section
+              initial={{ opacity: 0, y: 22 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 'some' }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+              className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-3"
+            >
               <div className="flex items-center justify-between">
                 <h2 className="font-display text-base font-semibold text-[#10152F] dark:text-white">
                   Recent Chats
@@ -960,10 +1240,171 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   );
                 })}
               </div>
-            </section>
+            </motion.section>
           )}
-        </motion.div>
+          {/* Top Active Indian States Leaderboard (real server activity) */}
+          {leaderboard.length > 0 && (
+            <motion.section
+              initial={{ opacity: 0, y: 22 }}
+              whileInView={{ opacity: 1, y: 0 }}
+              viewport={{ once: true, amount: 'some' }}
+              transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+              className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-base font-semibold text-[#10152F] dark:text-white flex items-center gap-2">
+                  <Trophy className="h-4 w-4 text-amber-500" />
+                  <span>Top Active States Live</span>
+                </h2>
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Click karke match karein
+                </span>
+              </div>
+
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {leaderboard.slice(0, 5).map((item, idx) => (
+                  <button
+                    key={item.state}
+                    type="button"
+                    onClick={() => {
+                      setSelectedState(item.state);
+                      setSelectedDistrict('All');
+                    }}
+                    className="w-full flex items-center justify-between gap-3 py-2.5 px-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/50 text-left transition-colors"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-5 text-xs font-mono font-bold text-[#6C4DFF] dark:text-indigo-300 tabular-nums">
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-[#10152F] dark:text-white truncate">
+                          {item.state}
+                        </p>
+                        <p className="text-[11px] text-slate-500 truncate">
+                          Top District: {item.topDistrict}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="text-right shrink-0 text-[11px] font-mono tabular-nums">
+                      <p className="font-bold text-emerald-600 dark:text-emerald-400">
+                        {item.onlineCount} Online
+                      </p>
+                      <p className="text-slate-500">
+                        {item.callsCount} calls · {item.visitsCount} visits
+                      </p>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </motion.section>
+          )}
+        </div>
       </div>
+
+      {/* Live All-India Public Welcome Lobby (Zero Empty State) */}
+      {onLobbyMessagePosted && (
+        <PublicLobbyPanel
+          currentUser={currentUser}
+          messages={lobbyMessages}
+          users={users}
+          activeVisitorsCount={visitorStats?.activeVisitors ?? Math.max(1, onlineUsers.length)}
+          onMessagePosted={onLobbyMessagePosted}
+          onOpenChat={onOpenChat}
+          onStartCall={onStartCall}
+        />
+      )}
+
+      {/* Scroll-Triggered All-India Super App Highlights */}
+      <motion.section
+        initial={{ opacity: 0, y: 28 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, amount: 'some' }}
+        transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
+        className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#10152F] p-5 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-[#6C4DFF] dark:text-indigo-300">
+              BharatConnect Super App Dekhein
+            </p>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-[#10152F] dark:text-white">
+              Har State, District aur Bhasha se Seedhe Connect Karein
+            </h2>
+          </div>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Founded by Rohit Rana
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          {[
+            {
+              title: '28 States & 8 UTs Map',
+              desc: 'Browse online people nearby by radius (1 KM–250 KM) or exact district.',
+              accent: 'from-[#6C4DFF] to-[#3287FF]',
+              icon: Compass,
+              onClick: () => onNavigate('discover'),
+            },
+            {
+              title: '5-Min Debate & Audio Rooms',
+              desc: 'Join live voice stages, raise hand to speak, and vote in timed debates.',
+              accent: 'from-[#3287FF] to-emerald-500',
+              icon: Radio,
+              onClick: () => (onOpenHub ? onOpenHub('debates') : onNavigate('hub')),
+            },
+            {
+              title: 'Marriage Connect (18+)',
+              desc: 'Verified matrimonial discovery with mutual 5-minute introductory video meets.',
+              accent: 'from-[#F45B9A] to-[#6C4DFF]',
+              icon: Heart,
+              onClick: () => (onOpenHub ? onOpenHub('marriage') : onNavigate('hub')),
+            },
+            {
+              title: 'AI Smart Finder & Translate',
+              desc: 'Find people in Hindi/English and translate across 15+ Indian languages.',
+              accent: 'from-[#10152F] to-[#6C4DFF]',
+              icon: Sparkles,
+              onClick: () => onNavigate('assistant'),
+            },
+          ].map((item, idx) => {
+            const Icon = item.icon;
+            return (
+              <motion.button
+                key={item.title}
+                type="button"
+                initial={{ opacity: 0, y: 20, scale: 0.97 }}
+                whileInView={{ opacity: 1, y: 0, scale: 1 }}
+                viewport={{ once: true, amount: 'some' }}
+                transition={{
+                  duration: 0.4,
+                  delay: idx * 0.06,
+                  ease: [0.16, 1, 0.3, 1],
+                }}
+                whileHover={{ y: -4, scale: 1.01 }}
+                whileTap={{ scale: 0.98 }}
+                onClick={item.onClick}
+                className="group rounded-2xl border border-slate-200 dark:border-slate-800 bg-[#F5F7FC] dark:bg-slate-950 p-4 text-left space-y-2.5 hover:border-[#6C4DFF]/60 hover:shadow-md transition-all"
+              >
+                <span
+                  className={`inline-flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br ${item.accent} text-white shadow-sm`}
+                >
+                  <Icon className="h-5 w-5" />
+                </span>
+                <div className="space-y-1">
+                  <p className="font-display text-sm font-bold text-[#10152F] dark:text-white flex items-center justify-between gap-2">
+                    <span>{item.title}</span>
+                    <ArrowRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-[#6C4DFF] group-hover:translate-x-0.5 transition-transform shrink-0" />
+                  </p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                    {item.desc}
+                  </p>
+                </div>
+              </motion.button>
+            );
+          })}
+        </div>
+      </motion.section>
     </div>
   );
 };
